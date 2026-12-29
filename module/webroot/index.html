@@ -28,6 +28,9 @@
 .m-loader-row{display:flex;align-items:center;gap:8px;padding:8px 12px;margin-top:10px;border-radius:12px;background:var(--m-card-high);color:var(--m-on-surface-2);font-size:12.5px}
 .m-loader-row .m-spin{color:var(--m-primary)}
 .m-skel{display:inline-block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--m-card-high) 25%,var(--m-divider) 50%,var(--m-card-high) 75%);background-size:200% 100%;animation:mSkel 1.2s ease-in-out infinite;vertical-align:middle}
+.m-refresh-ind{display:none;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--m-primary);margin-left:6px}
+.m-refresh-ind.show{display:inline-flex}
+.m-icon-btn.spinning svg{animation:busy .8s linear infinite}
 @keyframes busy{to{transform:rotate(360deg)}}
 @keyframes mSkel{0%{background-position:200% 0}100%{background-position:-200% 0}}
 </style>
@@ -41,7 +44,7 @@
       <button class="m-icon-btn" onclick="openAppearanceModal()" aria-label="Appearance">
         <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M662 1191Q706 1191 742 1167.5Q778 1144 796.5 1105.5Q815 1067 809 1023L785 838Q783 821 792.5 807Q802 793 819 788L943 758L957 755Q967 752 977.5 749.5Q988 747 997 743Q1027 732 1043 712Q1060 691 1065 660Q1068 645 1068 627L1070 605L1085 335Q1089 279 1088 260Q1084 220 1067 194Q1055 179 1047 173Q1024 152 984 145Q963 142 912 140L909 140Q818 137 663 137Q540 137 420 141L417 141Q366 143 345 146Q308 151 282 173Q268 185 262 195Q243 222 241 262Q240 289 243 337L262 609Q264 639 268 663Q273 694 289 712Q307 732 335 743Q352 749 386 758L506 788Q523 793 532.5 807Q542 821 540 838L515 1023Q509 1067 527.5 1105.5Q546 1144 582 1167.5Q618 1191 662 1191ZM662 1103Q635 1103 617 1082.5Q599 1062 602 1035L627 849Q634 799 605 757Q576 715 527 703L410 673Q377 664 363 659Q362 659 361.5 658.5Q361 658 360 658Q357 656 354 646Q353 640 352 632.5Q351 625 350 614Q350 605 349 597L982 596Q981 624 978 646Q977 652 975 655Q973 658 969 659Q959 663 920 673L799 703Q749 715 720 757Q691 799 698 850L722 1035Q725 1062 707 1082.5Q689 1103 662 1103ZM331 333Q328 283 329 266Q331 249 336.5 242.5Q342 236 359 233Q377 230 423 229Q541 225 663 225Q816 225 906 228Q952 229 971 232Q986 234 993.5 243Q1001 252 1000 270L997 332L986 508L343 508Z"/></svg>
       </button>
-      <button class="m-icon-btn" onclick="initAll()" aria-label="Refresh">
+      <button id="refreshBtn" class="m-icon-btn" onclick="initAll(true)" aria-label="Refresh">
         <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1060 1087Q1071 1087 1077 1080.5Q1083 1074 1083 1064.5Q1083 1055 1077 1048L1056 1021Q1050 1013 1050 1005.5Q1050 998 1057 989Q1118 908 1144.5 812Q1171 716 1159.5 617.5Q1148 519 1096 431Q1040 335 951 272.5Q862 210 754.5 190Q647 170 537 198Q523 202 518 213.5Q513 225 519 236L535 263Q541 275 548 277.5Q555 280 567 278Q657 258 744.5 275.5Q832 293 904.5 344Q977 395 1022 474Q1064 546 1074.5 626.5Q1085 707 1064.5 784.5Q1044 862 997 926Q994 930 989.5 930Q985 930 981 925L965 905Q959 898 950 896Q941 894 933 899Q925 904 921 918L883 1061Q880 1073 886.5 1082Q893 1091 906 1091ZM776 1167Q792 1163 797.5 1150.5Q803 1138 796 1127L780 1099Q776 1090 767.5 1086.5Q759 1083 745 1086Q658 1102 574 1083Q490 1064 420.5 1013.5Q351 963 307 887Q266 816 255 736.5Q244 657 263.5 580Q283 503 329 439Q333 434 339.5 434Q346 434 350 439L369 462Q375 469 383.5 470Q392 471 399.5 466.5Q407 462 409 453L448 311Q453 294 447 283.5Q441 273 426 274L271 278Q261 278 255.5 284.5Q250 291 249.5 299.5Q249 308 253 314L271 339Q278 348 278.5 355.5Q279 363 274 370Q212 450 185 546Q158 642 169.5 741.5Q181 841 233 930Q287 1024 374 1085.5Q461 1147 565.5 1169Q670 1191 776 1167Z"/></svg>
       </button>
     </div>
@@ -56,7 +59,7 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.8</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.9</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
@@ -226,33 +229,33 @@
       </section>
 
       <div class="m-small-title">
-        <span id="appsListTitle">Source Applications (0)</span>
+        <span style="display:inline-flex;align-items:center;"><span id="appsListTitle">Source Applications (0)</span><span id="appsRefreshInd" class="m-refresh-ind"><i class="m-spin sm" style="margin-right:0;"></i>Updating</span></span>
         <div id="appsHeaderActions" style="display:flex; gap:6px; align-items:center;">
           <button class="m-btn sec sm" onclick="toggleMultiMode(true)">Select</button>
         </div>
       </div>
-      <div id="pkgList"><section class="m-card m-card-pad"><div class="m-row-summary">Loading apps...</div></section></div>
+      <div id="pkgList"><section class="m-card m-card-pad"><div class="m-row-summary"><span class="m-spin sm"></span>Loading apps...</div></section></div>
     </div>
 
     <!-- TAB 3: BACKUPS -->
     <div id="tab-backups" class="m-tab-pane">
       <div class="m-small-title">
-        <span>/data/adb/user_app_sync_backups</span>
+        <span style="display:inline-flex;align-items:center;"><span>/data/adb/user_app_sync_backups</span><span id="backupsRefreshInd" class="m-refresh-ind"><i class="m-spin sm" style="margin-right:0;"></i>Updating</span></span>
         <button class="m-btn sec sm" onclick="loadBackups()">Reload</button>
       </div>
-      <div id="backupList"><section class="m-card m-card-pad"><div class="m-row-summary">Loading...</div></section></div>
+      <div id="backupList"><section class="m-card m-card-pad"><div class="m-row-summary"><span class="m-spin sm"></span>Loading backups...</div></section></div>
     </div>
 
     <!-- TAB 4: LOGS -->
     <div id="tab-logs" class="m-tab-pane">
       <div class="m-small-title">
-        <span>/data/adb/user_app_sync_logs</span>
+        <span style="display:inline-flex;align-items:center;"><span>/data/adb/user_app_sync_logs</span><span id="logsRefreshInd" class="m-refresh-ind"><i class="m-spin sm" style="margin-right:0;"></i>Updating</span></span>
         <div style="display:flex; gap:6px;">
           <button class="m-btn sec sm" onclick="loadLogs()">Reload</button>
           <button class="m-btn err-soft sm" onclick="clearAllLogs()">Clear</button>
         </div>
       </div>
-      <section class="m-card" id="debugLogsList"><div class="m-card-pad m-row-summary">Loading...</div></section>
+      <section class="m-card" id="debugLogsList"><div class="m-card-pad m-row-summary"><span class="m-spin sm"></span>Loading logs...</div></section>
     </div>
   </main>
 
@@ -312,7 +315,7 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.8", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, inspecting = false, inspectSeq = 0, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.9", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, inspecting = false, inspectSeq = 0, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
 const INSPECT_CACHE_TTL_MS = 60000;
 const inspectMetaCache = new Map();
 const inspectSizeCache = new Map();
@@ -325,6 +328,20 @@ function getCached(map, key) {
 }
 function setCached(map, key, data) { map.set(key, { ts: Date.now(), data }); }
 function invalidateInspectCache() { inspectMetaCache.clear(); inspectSizeCache.clear(); lastInspectedKey = ""; }
+function lsGetJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) { return fallback; }
+}
+function lsSetJson(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+}
+function appsCacheKey(src, dst, sys) { return `uas_cache_apps_${src || ""}_${dst || ""}_${sys}`; }
+function setRefreshing(id, on) {
+  const el = document.getElementById(id);
+  if (el) el.classList.toggle("show", !!on);
+}
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
 
@@ -681,6 +698,44 @@ function closeModal(val) {
   if (modalResolve) { const fn = modalResolve; modalResolve = null; fn(val); }
 }
 
+function hydrateCachedUI() {
+  const cVer = localStorage.getItem("uas_cache_ver");
+  if (cVer) modVersion = cVer;
+
+  const cUsers = lsGetJson("uas_cache_users", []);
+  if (Array.isArray(cUsers) && cUsers.length) {
+    users = cUsers;
+    if (!srcUser || !users.some(u => u.id === srcUser)) {
+      const owner = users.find(u => u.id === "0");
+      srcUser = owner ? owner.id : (users[0]?.id || "");
+    }
+    const targets = users.filter(u => u.id !== srcUser);
+    if (!dstUser || dstUser === srcUser || !targets.some(u => u.id === dstUser)) {
+      dstUser = targets[0]?.id || "";
+    }
+    updateUserUI();
+  }
+
+  const sys = document.getElementById("incSys").checked ? "1" : "0";
+  const cApps = srcUser ? lsGetJson(appsCacheKey(srcUser, dstUser, sys), null) : null;
+  if (Array.isArray(cApps) && cApps.length) {
+    apps = cApps;
+    const srcCount = apps.filter(a => a.inSrc).length;
+    const b = document.getElementById("appsBadge");
+    b.textContent = String(srcCount);
+    b.classList.toggle("show", srcCount > 0);
+    updateChipLabels();
+    updatePickedAppSummary();
+    renderApps();
+  }
+
+  const cBackups = lsGetJson("uas_cache_backups", null);
+  if (Array.isArray(cBackups)) renderBackups(cBackups);
+
+  const cLogs = lsGetJson("uas_cache_logs", null);
+  if (Array.isArray(cLogs)) renderLogs(cLogs);
+}
+
 async function loadVersion() {
   try {
     const res = await ksuExec(`sh ${sq(INSPECT)} version`);
@@ -688,34 +743,64 @@ async function loadVersion() {
       const m = res.stdout.match(/^version=(.+)$/m);
       if (m && m[1].trim()) {
         modVersion = m[1].trim();
+        try { localStorage.setItem("uas_cache_ver", modVersion); } catch (_) {}
         updateHeroCard();
       }
     }
   } catch(_) {}
 }
 
-async function initAll() {
-  invalidateInspectCache();
+let bootHydrated = false;
+async function initAll(manual) {
+  if (!bootHydrated) {
+    bootHydrated = true;
+    hydrateCachedUI();
+  }
+  if (manual) invalidateInspectCache();
+
+  const refBtn = document.getElementById("refreshBtn");
+  if (refBtn) refBtn.classList.add("spinning");
+
+  const prevPair = `${srcUser}:${dstUser}`;
   try {
-    await Promise.all([loadVersion(), loadUsers()]);
-    await Promise.all([loadApps(), loadBackups(), loadLogs(), pollStatusOnce()]);
+    const jobs = [loadVersion(), pollStatusOnce()];
+    // If srcUser is already cached, refresh apps right away instead of blocking on dumpsys user.
+    const appsStartedEarly = !!srcUser && !manual;
+    const usersPromise = loadUsers();
+    jobs.push(usersPromise);
+    if (appsStartedEarly) jobs.push(loadApps());
+
+    // Defer lower-priority tabs slightly after boot frame so Sync/Apps feel immediate.
+    setTimeout(() => {
+      loadBackups().catch(() => {});
+      loadLogs().catch(() => {});
+    }, manual ? 0 : 80);
+
+    await usersPromise;
+    if (!appsStartedEarly || `${srcUser}:${dstUser}` !== prevPair) {
+      jobs.push(loadApps());
+    }
+    await Promise.all(jobs);
   } catch (err) {
     logJs(`initAll_ERR ${err && err.message ? err.message : err}`);
     toast("Failed to query KernelSU root bridge");
+  } finally {
+    if (refBtn) refBtn.classList.remove("spinning");
   }
 }
 
 async function loadUsers() {
   const res = await ksuExec(`sh ${sq(INSPECT)} users`);
   if (res.errno !== 0) {
-    users = [];
-    updateUserUI();
+    if (!users.length) updateUserUI();
     return;
   }
-  users = res.stdout.trim().split("\n").filter(Boolean).map(line => {
+  const fresh = res.stdout.trim().split("\n").filter(Boolean).map(line => {
     const [id, name, running] = line.split("|");
     return { id, name, running: running === "1" };
   });
+  users = fresh;
+  lsSetJson("uas_cache_users", fresh);
 
   if (!srcUser || !users.some(u => u.id === srcUser)) {
     const owner = users.find(u => u.id === "0");
@@ -858,53 +943,89 @@ function updatePickedAppSummary() {
 let appsSeq = 0;
 async function loadApps() {
   const seq = ++appsSeq;
-  if (!srcUser) { apps = []; updateChipLabels(); renderApps(); return; }
+  if (!srcUser) { apps = []; setRefreshing("appsRefreshInd", false); updateChipLabels(); renderApps(); return; }
+  const askedSrc = srcUser, askedDst = dstUser;
   const sys = document.getElementById("incSys").checked ? "1" : "0";
-  document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Loading packages...</div></section>';
-  const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(srcUser)} ${sq(dstUser || "-")} ${sq(sys)}`);
-  if (seq !== appsSeq) return;
-  if (res.errno !== 0) {
-    apps = [];
+  const cacheKey = appsCacheKey(askedSrc, askedDst, sys);
+  const cached = lsGetJson(cacheKey, null);
+  const prevLabelMap = {};
+  apps.forEach(a => { if (a.label) prevLabelMap[a.pkg] = a.label; });
+
+  if (!apps.length && Array.isArray(cached) && cached.length) {
+    apps = cached;
     updateChipLabels();
-    document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Failed to load packages.</div></section>';
-    updateAppsHeader(0);
-    return;
+    renderApps();
   }
-  apps = res.stdout.trim().split("\n").filter(Boolean).map(line => {
-    const [pkg, inSrc, inDst] = line.split("|");
-    return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: "" };
-  }).filter(a => validPkg(a.pkg));
+  if (!apps.length) {
+    document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary"><span class="m-spin sm"></span>Loading packages...</div></section>';
+  }
+  setRefreshing("appsRefreshInd", true);
 
   try {
-    if (window.ksu && typeof ksu.getPackagesInfo === "function" && apps.length) {
-      const map = {};
-      for (let i = 0; i < apps.length; i += 20) {
-        await new Promise(r => setTimeout(r, 0));
-        const chunk = apps.slice(i, i + 20).map(a => a.pkg);
-        const infoArr = JSON.parse(ksu.getPackagesInfo(JSON.stringify(chunk)) || "[]");
-        infoArr.forEach(item => {
-          if (item && item.packageName && item.appLabel) map[item.packageName] = item.appLabel;
-        });
+    const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(askedSrc)} ${sq(askedDst || "-")} ${sq(sys)}`);
+    if (seq !== appsSeq) return;
+    if (res.errno !== 0) {
+      if (!apps.length) {
+        updateChipLabels();
+        document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Failed to load packages.</div></section>';
+        updateAppsHeader(0);
       }
-      apps.forEach(a => { a.label = map[a.pkg] || ""; });
+      return;
     }
-  } catch(_) {}
 
-  const validSet = new Set(apps.filter(a => a.inSrc).map(a => a.pkg));
-  selectedPkgs = selectedPkgs.filter(p => validSet.has(p));
-  lastInspectedKey = "";
+    const freshApps = res.stdout.trim().split("\n").filter(Boolean).map(line => {
+      const [pkg, inSrc, inDst] = line.split("|");
+      return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: prevLabelMap[pkg] || "" };
+    }).filter(a => validPkg(a.pkg));
+    apps = freshApps;
 
-  const b = document.getElementById("appsBadge");
-  b.textContent = String(validSet.size);
-  b.classList.toggle("show", validSet.size > 0);
-  updateChipLabels();
-  updatePickedAppSummary();
-  renderApps();
-  if (selectedPkgs.length) {
-    await inspectSelection(true);
-  } else {
-    document.getElementById("infoCard").style.display = "none";
-    updateSyncBtn();
+    const validSet = new Set(apps.filter(a => a.inSrc).map(a => a.pkg));
+    selectedPkgs = selectedPkgs.filter(p => validSet.has(p));
+    lastInspectedKey = "";
+
+    const b = document.getElementById("appsBadge");
+    b.textContent = String(validSet.size);
+    b.classList.toggle("show", validSet.size > 0);
+    updateChipLabels();
+    updatePickedAppSummary();
+    renderApps();
+
+    // Resolve any missing app labels asynchronously without blocking initial render.
+    const needLabels = apps.filter(a => !a.label);
+    try {
+      if (window.ksu && typeof ksu.getPackagesInfo === "function" && needLabels.length) {
+        const map = {};
+        for (let i = 0; i < needLabels.length; i += 20) {
+          await new Promise(r => setTimeout(r, 0));
+          if (seq !== appsSeq) return;
+          const chunk = needLabels.slice(i, i + 20).map(a => a.pkg);
+          const infoArr = JSON.parse(ksu.getPackagesInfo(JSON.stringify(chunk)) || "[]");
+          infoArr.forEach(item => {
+            if (item && item.packageName && item.appLabel) map[item.packageName] = item.appLabel;
+          });
+        }
+        let changed = false;
+        apps.forEach(a => {
+          if (!a.label && map[a.pkg]) { a.label = map[a.pkg]; changed = true; }
+        });
+        if (changed && seq === appsSeq) {
+          updatePickedAppSummary();
+          renderApps();
+        }
+      }
+    } catch(_) {}
+
+    if (seq !== appsSeq) return;
+    lsSetJson(cacheKey, apps);
+
+    if (selectedPkgs.length) {
+      await inspectSelection(true);
+    } else {
+      document.getElementById("infoCard").style.display = "none";
+      updateSyncBtn();
+    }
+  } finally {
+    if (seq === appsSeq) setRefreshing("appsRefreshInd", false);
   }
 }
 
@@ -1777,10 +1898,7 @@ function setRunState(st) {
   updateHeroCard();
 }
 
-async function loadBackups() {
-  const res = await ksuExec(`sh ${sq(INSPECT)} backups`);
-  if (res.errno !== 0) return;
-  const lines = res.stdout.trim().split("\n").filter(Boolean);
+function renderBackups(lines) {
   const el = document.getElementById("backupList");
   const badge = document.getElementById("backupsBadge");
   badge.textContent = String(lines.length);
@@ -1791,7 +1909,7 @@ async function loadBackups() {
     return;
   }
 
-  el.innerHTML = "";
+  const frag = document.createDocumentFragment();
   lines.forEach(l => {
     const f = l.split("|");
     const card = document.createElement("section");
@@ -1852,17 +1970,29 @@ async function loadBackups() {
       row.appendChild(btn);
     }
     card.appendChild(row);
-    el.appendChild(card);
+    frag.appendChild(card);
   });
+  el.innerHTML = "";
+  el.appendChild(frag);
 }
 
-async function loadLogs() {
-  const res = await ksuExec(`sh ${sq(INSPECT)} logs`);
-  if (res.errno !== 0) return;
-  const lines = res.stdout.trim().split("\n").filter(Boolean);
+async function loadBackups() {
+  setRefreshing("backupsRefreshInd", true);
+  try {
+    const res = await ksuExec(`sh ${sq(INSPECT)} backups`);
+    if (res.errno !== 0) return;
+    const lines = res.stdout.trim().split("\n").filter(Boolean);
+    lsSetJson("uas_cache_backups", lines);
+    renderBackups(lines);
+  } finally {
+    setRefreshing("backupsRefreshInd", false);
+  }
+}
+
+function renderLogs(lines) {
   const el = document.getElementById("debugLogsList");
   if (!lines.length) { el.innerHTML = '<div class="m-card-pad m-row-summary">No debug logs yet.</div>'; return; }
-  el.innerHTML = "";
+  const frag = document.createDocumentFragment();
   lines.forEach(l => {
     const [name, size, dt] = l.split("|");
     if (!validLogName(name)) return;
@@ -1879,8 +2009,23 @@ async function loadLogs() {
       const r = await ksuExec(`sh ${sq(INSPECT)} read_log ${sq(name)}`);
       openLogModal(name, r.stdout);
     };
-    el.appendChild(row);
+    frag.appendChild(row);
   });
+  el.innerHTML = "";
+  el.appendChild(frag);
+}
+
+async function loadLogs() {
+  setRefreshing("logsRefreshInd", true);
+  try {
+    const res = await ksuExec(`sh ${sq(INSPECT)} logs`);
+    if (res.errno !== 0) return;
+    const lines = res.stdout.trim().split("\n").filter(Boolean);
+    lsSetJson("uas_cache_logs", lines);
+    renderLogs(lines);
+  } finally {
+    setRefreshing("logsRefreshInd", false);
+  }
 }
 
 async function clearAllLogs() {

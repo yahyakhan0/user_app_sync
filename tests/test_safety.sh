@@ -300,6 +300,9 @@ assert "app_meta ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}" in html, "app_meta 
 assert "app_sizes ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}" in html, "app_sizes missing srcUser"
 assert "batch_meta ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_meta missing srcUser"
 assert "batch_sizes ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_sizes missing srcUser"
+assert "hydrateCachedUI()" in html, "hydrateCachedUI missing"
+for ind in ("appsRefreshInd", "backupsRefreshInd", "logsRefreshInd"):
+    assert ind in html, f"missing refresh indicator {ind}"
 assert "startRestore(pkg, dst, ts, base)" in html, "startRestore missing base arg"
 assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 print("CONTRACTS_OK")
