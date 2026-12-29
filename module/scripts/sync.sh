@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# User App Data Sync v1.1.5
+# User App Data Sync v1.1.6
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
@@ -139,7 +139,36 @@ chmod 0600 "$RUN_LOG" "$LATEST" 2>/dev/null
 exec 2>>"$RUN_LOG"
 echo "RUNNING" > "$STATUS"
 
+KEPT_EXT=""
+KEPT_OBB=""
+KEPT_MEDIA=""
+API_LEVEL=$(getprop ro.build.version.sdk 2>/dev/null || echo 34)
+case "$API_LEVEL" in ''|*[!0-9]*) API_LEVEL=34 ;; esac
+TARGET_SDK=34
+
+restore_kept() {
+  if [ -n "${KEPT_EXT:-}" ] && [ -d "$KEPT_EXT" ]; then
+    DST_DIR="${KEPT_EXT%.keep}"
+    rm -rf "$DST_DIR"
+    mv "$KEPT_EXT" "$DST_DIR" 2>/dev/null || true
+    KEPT_EXT=""
+  fi
+  if [ -n "${KEPT_OBB:-}" ] && [ -d "$KEPT_OBB" ]; then
+    DST_DIR="${KEPT_OBB%.keep}"
+    rm -rf "$DST_DIR"
+    mv "$KEPT_OBB" "$DST_DIR" 2>/dev/null || true
+    KEPT_OBB=""
+  fi
+  if [ -n "${KEPT_MEDIA:-}" ] && [ -d "$KEPT_MEDIA" ]; then
+    DST_DIR="${KEPT_MEDIA%.keep}"
+    rm -rf "$DST_DIR"
+    mv "$KEPT_MEDIA" "$DST_DIR" 2>/dev/null || true
+    KEPT_MEDIA=""
+  fi
+}
+
 cleanup() {
+  restore_kept
   [ "${IN_ITEM_SUBSHELL:-0}" = "1" ] && return 0
   rm -f "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts"
   [ "$(cat "$STATUS" 2>/dev/null)" = "RUNNING" ] && echo "FAILED" > "$STATUS"
@@ -180,6 +209,7 @@ run_logged() {
 }
 
 fail() {
+  restore_kept
   log "ERROR: $*"
   if [ "${IN_ITEM_SUBSHELL:-0}" != "1" ]; then
     echo "FAILED" > "$STATUS"
@@ -252,7 +282,8 @@ check_free_space() {
 }
 
 # Run "$2..." inside app dir $1 with the top-level entries worth keeping appended.
-# Exclusions inspired by Android-DataBackup (.ota, cache, code_cache, internal lib, Backup_*).
+# Exclusions inspired by Android-DataBackup (.ota, cache, code_cache, internal lib, Backup_*)
+# and NeoBackup (.thumbnails on external media, com.google.android.gms.appid.xml when volatile=0).
 # Returns 3 when there is nothing to keep.
 with_entries() {
   (
@@ -264,7 +295,7 @@ with_entries() {
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$e" in
         cache|code_cache|.ota) continue ;;
-        Backup_*) case "$SRC_DIR" in /data/media/*) continue ;; esac ;;
+        Backup_*|.thumbnails) case "$SRC_DIR" in /data/media/*) continue ;; esac ;;
         lib) case "$SRC_DIR" in /data/media/*) ;; *) continue ;; esac ;;
         app_webview|no_backup) [ "$INC_VOLATILE" = "1" ] || continue ;;
       esac
@@ -301,17 +332,34 @@ copy_tree() {
   log "Copying $1 -> $2"
   with_entries "$1" copy_into "$2"
   case $? in
-    0) find "$2" \( -type s -o -type p \) -delete >/dev/null 2>&1; return 0 ;;
+    0)
+      find "$2" \( -type s -o -type p \) -delete >/dev/null 2>&1
+      # Never touch $1 (source). On target copy only, drop FCM/InstanceID appid token so
+      # cloned users regenerate independent push tokens (NeoBackup pattern).
+      if [ "${INC_VOLATILE:-0}" != "1" ]; then
+        case "$2" in
+          /data/media/*) ;;
+          *) rm -f "$2/shared_prefs/com.google.android.gms.appid.xml" 2>/dev/null || true ;;
+        esac
+      fi
+      return 0
+      ;;
     3) return 0 ;;
     *) return 1 ;;
   esac
 }
 
+# Verify archive readability and reject absolute or parent-traversal (..) member paths.
 tar_ok() {
+  [ -n "$1" ] && [ -f "$1" ] || return 1
   case "$1" in
-    *.gz) tar -tzf "$1" >/dev/null 2>&1 ;;
-    *) tar -tf "$1" >/dev/null 2>&1 ;;
+    *.gz) LIST=$(tar -tzf "$1" 2>/dev/null) || return 1 ;;
+    *) LIST=$(tar -tf "$1" 2>/dev/null) || return 1 ;;
   esac
+  printf '%s\n' "$LIST" | awk '
+    /^\// || $0 == ".." || /^\.\.\// || /\/\.\.$/ || /\/\.\.\// { bad = 1; exit }
+    END { exit bad ? 1 : 0 }
+  '
 }
 
 # New restore points are .tar; ones made by v1.0.8 are .tar.gz.
@@ -325,7 +373,19 @@ backup_tree() {
   [ -d "$2" ] || return 0
   log "Backing up $1..."
   ( cd "$2" && find . \( -type s -o -type p \) ) > "$WORK/sockets.raw" 2>/dev/null
-  { cat "$WORK/sockets.raw"; sed 's|^\./||' "$WORK/sockets.raw"; } > "$WORK/sockets"
+  {
+    cat "$WORK/sockets.raw"
+    sed 's|^\./||' "$WORK/sockets.raw"
+    if [ "${INC_VOLATILE:-0}" != "1" ]; then
+      case "$2" in
+        /data/media/*) ;;
+        *)
+          printf './shared_prefs/com.google.android.gms.appid.xml\n'
+          printf 'shared_prefs/com.google.android.gms.appid.xml\n'
+          ;;
+      esac
+    fi
+  } > "$WORK/sockets"
   with_entries "$2" tar -cf "$3" -X "$WORK/sockets"
   case $? in
     0) ;;
@@ -353,11 +413,27 @@ restore_tree() {
   assert_safe_dst_path "$2"
   mkdir -p "$2" || return 1
   [ ! -L "$2" ] || { log "SAFETY ABORT: $2 is a symlink."; return 1; }
-  log "Extracting into $2..."
-  case "$1" in
-    *.gz) tar -xzf "$1" -C "$2" || return 1 ;;
-    *) tar -xf "$1" -C "$2" || return 1 ;;
+  SAVED_LIB_TGT=""
+  case "$2" in
+    /data/media/*) ;;
+    *) [ -L "$2/lib" ] && SAVED_LIB_TGT=$(readlink "$2/lib" 2>/dev/null || true) ;;
   esac
+  log "Extracting into $2..."
+  # Use umask 000 inside a subshell so script's umask 077 does not strip group/other
+  # permission bits on Toybox tar lacking -p; root mode & ownership are enforced afterward.
+  case "$1" in
+    *.gz) ( umask 000 && tar -xzf "$1" -C "$2" ) || return 1 ;;
+    *) ( umask 000 && tar -xf "$1" -C "$2" ) || return 1 ;;
+  esac
+  if [ -n "$SAVED_LIB_TGT" ]; then
+    CUR_LIB_TGT=""
+    [ -L "$2/lib" ] && CUR_LIB_TGT=$(readlink "$2/lib" 2>/dev/null || true)
+    if [ "$CUR_LIB_TGT" != "$SAVED_LIB_TGT" ]; then
+      rm -rf "$2/lib"
+      ln -s "$SAVED_LIB_TGT" "$2/lib"
+      log "Restored original lib symlink: $2/lib -> $SAVED_LIB_TGT"
+    fi
+  fi
 }
 
 fix_links() {
@@ -407,15 +483,34 @@ own_tree() {
   assert_safe_dst_path "$1"
   [ -d "$1" ] && [ ! -L "$1" ] || return 0
   CTX=$(ctx_of "$1")
-  log "Target SELinux context for $1: $CTX"
+  ROOT_MODE=700
+  [ "${TARGET_SDK:-34}" -lt 24 ] 2>/dev/null && ROOT_MODE=751
+  log "Target SELinux context for $1: $CTX (mode $ROOT_MODE)"
   chown -h "$TARGET_UID_NUM:$TARGET_UID_NUM" "$1"
-  chmod 700 "$1"
+  chmod "$ROOT_MODE" "$1"
   [ "$SE_MODE" != "Disabled" ] && chcon -h "$CTX" "$1"
   for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     case "${e##*/}" in cache|code_cache|lib) continue ;; esac
     chown -hRP "$TARGET_UID_NUM:$TARGET_UID_NUM" "$e"
     [ "$SE_MODE" != "Disabled" ] && chcon -hR "$CTX" "$e"
+  done
+  # Ensure cache/code_cache exist with AOSP installd cache GID and mode (DataBackup pattern).
+  CACHE_GID="$TARGET_UID_NUM"
+  CACHE_MODE=771
+  if [ "${API_LEVEL:-34}" -ge 26 ] 2>/dev/null; then
+    CACHE_MODE=2771
+    if [ "${APP_ID:-0}" -ge 10000 ] 2>/dev/null && [ "${APP_ID:-0}" -le 19999 ] 2>/dev/null; then
+      CACHE_GID=$((TARGET_UID_NUM + 10000))
+    fi
+  fi
+  for c in cache code_cache; do
+    if [ ! -e "$1/$c" ] && [ ! -L "$1/$c" ]; then
+      mkdir -p "$1/$c" 2>/dev/null || continue
+      chown -h "$TARGET_UID_NUM:$CACHE_GID" "$1/$c" 2>/dev/null || true
+      chmod "$CACHE_MODE" "$1/$c" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && chcon -h "$CTX" "$1/$c" 2>/dev/null || true
+    fi
   done
 }
 
@@ -564,14 +659,21 @@ apply_data() {
   done
 
   # Set aside excluded external folders so pm clear cannot delete them.
-  [ "$INC_EXT" = "1" ] || [ ! -d "$DST_EXT" ] || mv "$DST_EXT" "$DST_EXT.keep" || fail "Could not set aside Android/data. User $DST was not touched."
-  [ "$INC_OBB" = "1" ] || [ ! -d "$DST_OBB" ] || mv "$DST_OBB" "$DST_OBB.keep" || fail "Could not set aside Android/obb. User $DST was not touched."
-  [ "$INC_MEDIA" = "1" ] || [ ! -d "$DST_MEDIA" ] || mv "$DST_MEDIA" "$DST_MEDIA.keep" || fail "Could not set aside Android/media. User $DST was not touched."
+  if [ "$INC_EXT" != "1" ] && [ -d "$DST_EXT" ]; then
+    mv "$DST_EXT" "$DST_EXT.keep" || fail "Could not set aside Android/data. User $DST was not touched."
+    KEPT_EXT="$DST_EXT.keep"
+  fi
+  if [ "$INC_OBB" != "1" ] && [ -d "$DST_OBB" ]; then
+    mv "$DST_OBB" "$DST_OBB.keep" || fail "Could not set aside Android/obb. User $DST was not touched."
+    KEPT_OBB="$DST_OBB.keep"
+  fi
+  if [ "$INC_MEDIA" != "1" ] && [ -d "$DST_MEDIA" ]; then
+    mv "$DST_MEDIA" "$DST_MEDIA.keep" || fail "Could not set aside Android/media. User $DST was not touched."
+    KEPT_MEDIA="$DST_MEDIA.keep"
+  fi
   run_logged "pm clear user $DST" pm clear --user "$DST" "$PKG"
   CLEAR_RC=$?
-  [ ! -d "$DST_EXT.keep" ] || { rm -rf "$DST_EXT"; mv "$DST_EXT.keep" "$DST_EXT"; }
-  [ ! -d "$DST_OBB.keep" ] || { rm -rf "$DST_OBB"; mv "$DST_OBB.keep" "$DST_OBB"; }
-  [ ! -d "$DST_MEDIA.keep" ] || { rm -rf "$DST_MEDIA"; mv "$DST_MEDIA.keep" "$DST_MEDIA"; }
+  restore_kept
   [ "$CLEAR_RC" -eq 0 ] || fail "pm clear failed."
   wipe_dir "$DST_CE"
   wipe_dir "$DST_DE"
@@ -756,6 +858,8 @@ run_one_pkg() {
   echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
   [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
   VER_NAME=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
+  TARGET_SDK=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*targetSdk=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  case "$TARGET_SDK" in ''|*[!0-9]*) TARGET_SDK=34 ;; esac
 
   SRC_CE=""; SRC_DE=""; SRC_EXT=""; SRC_OBB=""; SRC_MEDIA=""
   if [ "$ITEM_MODE" = "sync" ]; then
@@ -853,8 +957,18 @@ run_one_pkg() {
     if [ -n "$(part_file "$B" ext)" ] && [ ! -d "/data/media/$DST/Android/data" ]; then
       fail "/data/media/$DST/Android/data is missing. Open User $DST once, then retry. App data was not touched."
     fi
-    if [ -n "$(part_file "$B" obb)" ]; then mkdir -p "/data/media/$DST/Android/obb" 2>/dev/null || true; fi
-    if [ -n "$(part_file "$B" media)" ]; then mkdir -p "/data/media/$DST/Android/media" 2>/dev/null || true; fi
+    if [ -n "$(part_file "$B" obb)" ] && [ ! -d "/data/media/$DST/Android/obb" ]; then
+      mkdir -p "/data/media/$DST/Android/obb" 2>/dev/null || true
+      chown media_rw:ext_obb_rw "/data/media/$DST/Android/obb" 2>/dev/null || chown media_rw:media_rw "/data/media/$DST/Android/obb" 2>/dev/null || true
+      chmod 2771 "/data/media/$DST/Android/obb" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/obb" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$(part_file "$B" media)" ] && [ ! -d "/data/media/$DST/Android/media" ]; then
+      mkdir -p "/data/media/$DST/Android/media" 2>/dev/null || true
+      chown media_rw:media_rw "/data/media/$DST/Android/media" 2>/dev/null || true
+      chmod 2770 "/data/media/$DST/Android/media" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/media" >/dev/null 2>&1 || true
+    fi
     run_logged "stop target" am force-stop --user "$DST" "$PKG" || true
   fi
 
@@ -1020,7 +1134,8 @@ elif [ "$MODE" = "batch" ]; then
     log "=== [$IDX/$TOTAL] Syncing $p ==="
     if (
       IN_ITEM_SUBSHELL=1
-      trap - EXIT INT TERM
+      trap restore_kept EXIT
+      trap 'exit 1' INT TERM
       run_one_pkg "$p" sync ""
     ); then
       OK_CNT=$((OK_CNT + 1))

@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|rewrite_xml|fix_links)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -173,6 +173,72 @@ if [ "$ENTRIES" = "./files " ]; then
   ok "with_entries excludes cache, code_cache, .ota, and no_backup when volatile=0"
 else
   bad "with_entries unexpected output: '$ENTRIES'"
+fi
+
+mkdir -p "$TMP_DIR/data/media/10/Android/media/com.example.app/WhatsApp" \
+  "$TMP_DIR/data/media/10/Android/media/com.example.app/.thumbnails" \
+  "$TMP_DIR/data/media/10/Android/media/com.example.app/Backup_tmp" \
+  "$TMP_DIR/data/media/10/Android/media/com.example.app/cache"
+MED_ENTRIES=$(sh -c "
+  INC_VOLATILE=0
+  sed 's|/data/media/\*|$TMP_DIR/data/media/*|g' '$TMP_DIR/helpers.sh' > '$TMP_DIR/helpers_med.sh'
+  . '$TMP_DIR/helpers_med.sh'
+  with_entries '$TMP_DIR/data/media/10/Android/media/com.example.app' printf '%s\n'
+" | sort | tr '\n' ' ')
+if [ "$MED_ENTRIES" = "./WhatsApp " ]; then
+  ok "with_entries excludes .thumbnails, Backup_*, and cache on /data/media/*"
+else
+  bad "with_entries media unexpected output: '$MED_ENTRIES'"
+fi
+
+mkdir -p "$TMP_DIR/cpsrc/shared_prefs" "$TMP_DIR/cpdst"
+echo "token" > "$TMP_DIR/cpsrc/shared_prefs/com.google.android.gms.appid.xml"
+echo "keep" > "$TMP_DIR/cpsrc/shared_prefs/main.xml"
+if sh -c "
+  INC_VOLATILE=0
+  . '$TMP_DIR/helpers.sh'
+  log() { :; }; assert_safe_dst_path() { :; }
+  copy_tree '$TMP_DIR/cpsrc' '$TMP_DIR/cpdst'
+" && [ -f "$TMP_DIR/cpsrc/shared_prefs/com.google.android.gms.appid.xml" ] \
+  && [ ! -f "$TMP_DIR/cpdst/shared_prefs/com.google.android.gms.appid.xml" ] \
+  && [ -f "$TMP_DIR/cpdst/shared_prefs/main.xml" ]; then
+  ok "copy_tree keeps source read-only and drops gms.appid.xml on target copy when volatile=0"
+else
+  bad "copy_tree gms.appid.xml exclusion failed"
+fi
+
+# tar_ok rejects traversal & absolute paths; restore_tree preserves 0664 under umask 077 & preserves lib symlink
+python3 - "$TMP_DIR" <<'PYEOF'
+import io, os, sys, tarfile
+d = sys.argv[1]
+def make_tar(path, members):
+    with tarfile.open(path, "w") as tf:
+        for name, data, mode in members:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            ti.mode = mode
+            tf.addfile(ti, io.BytesIO(data))
+make_tar(os.path.join(d, "good.tar"), [("./files/a.txt", b"ok", 0o664), ("./lib", b"stale", 0o644)])
+make_tar(os.path.join(d, "bad_abs.tar"), [("/etc/passwd", b"x", 0o644)])
+make_tar(os.path.join(d, "bad_dot.tar"), [("./files/../../evil", b"x", 0o644)])
+PYEOF
+mkdir -p "$TMP_DIR/rest"
+ln -s "/data/app/new/lib/arm64" "$TMP_DIR/rest/lib"
+if sh -c "
+  umask 077
+  . '$TMP_DIR/helpers.sh'
+  log() { :; }; assert_safe_dst_path() { :; }
+  tar_ok '$TMP_DIR/good.tar' || exit 1
+  tar_ok '$TMP_DIR/bad_abs.tar' && exit 2
+  tar_ok '$TMP_DIR/bad_dot.tar' && exit 3
+  restore_tree '$TMP_DIR/good.tar' '$TMP_DIR/rest' || exit 4
+  [ \"\$(readlink '$TMP_DIR/rest/lib')\" = '/data/app/new/lib/arm64' ] || exit 5
+  MODE=\$(stat -c '%a' '$TMP_DIR/rest/files/a.txt')
+  [ \"\$MODE\" = '664' ] || { echo \"bad mode \$MODE\"; exit 6; }
+"; then
+  ok "tar_ok rejects traversal/abs paths; restore_tree preserves 0664 and lib symlink under umask 077"
+else
+  bad "tar_ok / restore_tree check failed"
 fi
 
 echo "=== 4. Test WebUI inline JS syntax ==="
