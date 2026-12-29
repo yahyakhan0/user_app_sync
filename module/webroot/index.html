@@ -1,0 +1,1482 @@
+<!DOCTYPE html>
+<html lang="en" class="m-dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>App Data Sync</title>
+<link rel="stylesheet" href="https://mui.kernelsu.org/internal/insets.css" />
+<link rel="stylesheet" href="miuix.css" />
+<script>
+(function applyInitialTheme() {
+  var theme = localStorage.getItem("mx_theme") || "system";
+  var amoled = localStorage.getItem("mx_amoled") !== "0";
+  var blur = localStorage.getItem("mx_blur") !== "0";
+  var scale = localStorage.getItem("mx_scale") || "0.9";
+  var isDark = theme === "dark" || (theme === "system" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+  var root = document.documentElement;
+  root.classList.toggle("m-dark", isDark);
+  root.classList.toggle("m-no-amoled", !amoled);
+  root.classList.toggle("m-no-blur", !blur);
+  root.style.setProperty("--m-scale", scale);
+})();
+</script>
+<style>
+#busyPill{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:999;display:none;align-items:center;gap:8px;padding:8px 14px;border-radius:99px;white-space:nowrap;font-size:13px;pointer-events:none;background:var(--m-primary-container);color:var(--m-on-primary-container)}
+#busyPill.show{display:flex}
+#busyPill i{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:busy .8s linear infinite}
+@keyframes busy{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+  <!-- Miuix TopAppBar -->
+  <header id="topbar" class="m-topbar">
+    <div id="topbarTitle" class="m-topbar-title">App Data Sync</div>
+    <div class="m-topbar-actions">
+      <button class="m-icon-btn" onclick="openAppearanceModal()" aria-label="Appearance">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M662 1191Q706 1191 742 1167.5Q778 1144 796.5 1105.5Q815 1067 809 1023L785 838Q783 821 792.5 807Q802 793 819 788L943 758L957 755Q967 752 977.5 749.5Q988 747 997 743Q1027 732 1043 712Q1060 691 1065 660Q1068 645 1068 627L1070 605L1085 335Q1089 279 1088 260Q1084 220 1067 194Q1055 179 1047 173Q1024 152 984 145Q963 142 912 140L909 140Q818 137 663 137Q540 137 420 141L417 141Q366 143 345 146Q308 151 282 173Q268 185 262 195Q243 222 241 262Q240 289 243 337L262 609Q264 639 268 663Q273 694 289 712Q307 732 335 743Q352 749 386 758L506 788Q523 793 532.5 807Q542 821 540 838L515 1023Q509 1067 527.5 1105.5Q546 1144 582 1167.5Q618 1191 662 1191ZM662 1103Q635 1103 617 1082.5Q599 1062 602 1035L627 849Q634 799 605 757Q576 715 527 703L410 673Q377 664 363 659Q362 659 361.5 658.5Q361 658 360 658Q357 656 354 646Q353 640 352 632.5Q351 625 350 614Q350 605 349 597L982 596Q981 624 978 646Q977 652 975 655Q973 658 969 659Q959 663 920 673L799 703Q749 715 720 757Q691 799 698 850L722 1035Q725 1062 707 1082.5Q689 1103 662 1103ZM331 333Q328 283 329 266Q331 249 336.5 242.5Q342 236 359 233Q377 230 423 229Q541 225 663 225Q816 225 906 228Q952 229 971 232Q986 234 993.5 243Q1001 252 1000 270L997 332L986 508L343 508Z"/></svg>
+      </button>
+      <button class="m-icon-btn" onclick="initAll()" aria-label="Refresh">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1060 1087Q1071 1087 1077 1080.5Q1083 1074 1083 1064.5Q1083 1055 1077 1048L1056 1021Q1050 1013 1050 1005.5Q1050 998 1057 989Q1118 908 1144.5 812Q1171 716 1159.5 617.5Q1148 519 1096 431Q1040 335 951 272.5Q862 210 754.5 190Q647 170 537 198Q523 202 518 213.5Q513 225 519 236L535 263Q541 275 548 277.5Q555 280 567 278Q657 258 744.5 275.5Q832 293 904.5 344Q977 395 1022 474Q1064 546 1074.5 626.5Q1085 707 1064.5 784.5Q1044 862 997 926Q994 930 989.5 930Q985 930 981 925L965 905Q959 898 950 896Q941 894 933 899Q925 904 921 918L883 1061Q880 1073 886.5 1082Q893 1091 906 1091ZM776 1167Q792 1163 797.5 1150.5Q803 1138 796 1127L780 1099Q776 1090 767.5 1086.5Q759 1083 745 1086Q658 1102 574 1083Q490 1064 420.5 1013.5Q351 963 307 887Q266 816 255 736.5Q244 657 263.5 580Q283 503 329 439Q333 434 339.5 434Q346 434 350 439L369 462Q375 469 383.5 470Q392 471 399.5 466.5Q407 462 409 453L448 311Q453 294 447 283.5Q441 273 426 274L271 278Q261 278 255.5 284.5Q250 291 249.5 299.5Q249 308 253 314L271 339Q278 348 278.5 355.5Q279 363 274 370Q212 450 185 546Q158 642 169.5 741.5Q181 841 233 930Q287 1024 374 1085.5Q461 1147 565.5 1169Q670 1191 776 1167Z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="m-page">
+    <div class="m-large-header">
+      <div id="largeTitle" class="m-large-title">App Data Sync</div>
+    </div>
+
+    <!-- TAB 1: SYNC -->
+    <div id="tab-sync" class="m-tab-pane active">
+      <div id="heroStatusCard" class="m-status-card">
+        <div id="heroTitle" class="m-status-title">Ready</div>
+        <div id="heroSub" class="m-status-sub">User 0 stays strictly read-only · v1.0.9</div>
+        <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+        </svg>
+      </div>
+
+      <div class="m-small-title"><span>Target &amp; Application</span></div>
+      <section class="m-card">
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Source user</div>
+            <div class="m-row-summary">Strictly read-only (never modified)</div>
+          </div>
+          <div class="m-row-end val">
+            <span id="srcLabel">User 0</span>
+            <span class="m-tag">RO</span>
+          </div>
+        </div>
+
+        <div id="dstRow" class="m-row tap" onclick="openUserDropdown()">
+          <div class="m-row-main">
+            <div class="m-row-title">Target user</div>
+            <div id="dstSub" class="m-row-summary">Cleared and replaced on sync</div>
+          </div>
+          <div class="m-row-end val">
+            <span id="dstLabel">Select</span>
+            <svg class="m-chev" viewBox="0 0 24 24"><polyline points="7 15 12 20 17 15"/><polyline points="7 9 12 4 17 9"/></svg>
+          </div>
+        </div>
+
+        <div class="m-row tap" onclick="switchTab('apps')">
+          <div class="m-row-main">
+            <div class="m-row-title">Application</div>
+            <div id="pickedAppSummary" class="m-row-summary">Tap to choose app(s) from User 0</div>
+          </div>
+          <div class="m-row-end val">
+            <span id="pickedAppBadge">Browse</span>
+            <svg class="m-chev mx" viewBox="0 0 1330 1330"><path d="M786 306Q745 271 728 259Q711 247 698 247Q685 247 673.5 252Q662 257 654 267Q646 277 644 298.5Q642 320 642 373L642 456Q642 462 637.5 466Q633 470 627 470L295 470Q251 470 232 471.5Q213 473 199 480Q173 492 159 520Q152 533 150.5 552Q149 571 149 616L149 712Q149 757 150.5 776Q152 795 159 808Q173 836 199 848Q213 855 232 856.5Q251 858 295 858L627 858Q633 858 637.5 862Q642 866 642 872L642 955Q642 1008 644 1029.5Q646 1051 654 1061Q662 1071 673.5 1076Q685 1081 698 1081Q711 1081 728 1069Q745 1057 786 1022L1132 731L1146 719Q1160 707 1167.5 699Q1175 691 1178 683Q1184 664 1178 645Q1175 637 1167.5 629Q1160 621 1146 609L1132 597Z"/></svg>
+          </div>
+        </div>
+      </section>
+
+      <!-- Selected App / Batch Inspection Card -->
+      <section id="infoCard" class="m-card m-card-pad" style="display:none;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <div id="selAppIcon" class="m-app-icon-wrap"></div>
+          <div class="m-row-main">
+            <div id="selAppName" class="m-row-title"></div>
+            <div id="selPkgTitle" class="mono" style="color:var(--m-summary); margin-top:1px;"></div>
+          </div>
+          <span id="selDstPill" class="m-tag pri"></span>
+        </div>
+        <div id="appDetailsGrid" class="m-kv-grid"></div>
+        <div id="batchListSlot" class="m-batch-list" style="display:none;"></div>
+        <div id="appWarnSlot"></div>
+      </section>
+
+      <div style="margin: 6px 0 14px;">
+        <button id="syncBtn" class="m-btn full" onclick="startSync()" disabled>Select an App</button>
+      </div>
+
+      <div class="m-small-title">
+        <span>Output</span>
+        <span id="runStateLabel" style="font-weight:600;">Idle</span>
+      </div>
+      <section class="m-card m-card-pad">
+        <pre id="logBox" class="m-console">Ready. User 0 stays strictly read-only.</pre>
+      </section>
+
+      <div class="m-small-title"><span>Source &amp; Backup</span></div>
+      <section class="m-card">
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Stop User 0 app before reading</div>
+            <div class="m-row-summary">Off keeps notifications; on for a clean database copy</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optStopSrc" /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Backup target before wiping</div>
+            <div class="m-row-summary">Uncompressed restore point; off is fastest</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optBakTarget" checked /><span class="m-slider"></span></label>
+        </div>
+      </section>
+
+      <div class="m-small-title"><span>Data &amp; Permissions</span></div>
+      <section class="m-card">
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Include external Android/data</div>
+            <div class="m-row-summary">Caches skipped automatically</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optExt" checked /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Rewrite User 0 paths in XML</div>
+            <div class="m-row-summary">Updates hardcoded paths in shared_prefs</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optFixXml" checked /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Mirror permissions &amp; AppOps</div>
+            <div class="m-row-summary">Runtime permissions + storage access</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optPerms" checked /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Include app_webview &amp; no_backup</div>
+            <div class="m-row-summary">Off recommended to avoid lock/ID clashes</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optVolatile" /><span class="m-slider"></span></label>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 2: APPS -->
+    <div id="tab-apps" class="m-tab-pane">
+      <div class="m-search-box">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M564 967Q624 967 680.5 950Q737 933 785 901Q805 889 813 889.5Q821 890 835 904L1086 1155Q1097 1166 1107.5 1166.5Q1118 1167 1130 1155L1147 1138Q1159 1126 1159 1116.5Q1159 1107 1147 1095L893 840Q881 828 881.5 820.5Q882 813 895 794Q929 745 947.5 686.5Q966 628 966 565Q966 456 912 363.5Q858 271 765.5 217Q673 163 564 163Q455 163 362.5 217Q270 271 216 363.5Q162 456 162 565Q162 674 216 766.5Q270 859 362.5 913Q455 967 564 967ZM564 882Q478 882 405 839.5Q332 797 289.5 724Q247 651 247 565Q247 479 289.5 406Q332 333 405 290.5Q478 248 564 248Q650 248 722.5 290.5Q795 333 837.5 406Q880 479 880 565Q880 651 837.5 724Q795 797 722.5 839.5Q650 882 564 882Z"/></svg>
+        <input type="text" id="search" placeholder="Search package or app..." oninput="renderApps()" />
+        <button id="clearSearchBtn" class="m-icon-btn" style="width:28px;height:28px;display:none;" onclick="clearSearch()" aria-label="Clear">
+          <svg class="m-ico" style="width:15px;height:15px;color:var(--m-actions);" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="m-chips">
+        <button id="chip-u0" class="m-chip active" onclick="setAppFilter('u0')">User 0</button>
+        <button id="chip-dst" class="m-chip" onclick="setAppFilter('dst')">Target</button>
+        <button id="chip-new" class="m-chip" onclick="setAppFilter('new')">Missing</button>
+      </div>
+
+      <section class="m-card">
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Include system packages</div>
+            <div class="m-row-summary">System UID apps (&lt;10000) remain protected</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="incSys" onchange="loadApps()" /><span class="m-slider"></span></label>
+        </div>
+      </section>
+
+      <div class="m-small-title">
+        <span id="appsListTitle">User 0 Applications (0)</span>
+        <div id="appsHeaderActions" style="display:flex; gap:6px; align-items:center;">
+          <button class="m-btn sec sm" onclick="toggleMultiMode(true)">Select</button>
+        </div>
+      </div>
+      <div id="pkgList"><section class="m-card m-card-pad"><div class="m-row-summary">Loading apps...</div></section></div>
+    </div>
+
+    <!-- TAB 3: BACKUPS -->
+    <div id="tab-backups" class="m-tab-pane">
+      <div class="m-small-title">
+        <span>/data/adb/user_app_sync_backups</span>
+        <button class="m-btn sec sm" onclick="loadBackups()">Reload</button>
+      </div>
+      <div id="backupList"><section class="m-card m-card-pad"><div class="m-row-summary">Loading...</div></section></div>
+    </div>
+
+    <!-- TAB 4: LOGS -->
+    <div id="tab-logs" class="m-tab-pane">
+      <div class="m-small-title">
+        <span>/data/adb/user_app_sync_logs</span>
+        <div style="display:flex; gap:6px;">
+          <button class="m-btn sec sm" onclick="loadLogs()">Reload</button>
+          <button class="m-btn err-soft sm" onclick="clearAllLogs()">Clear</button>
+        </div>
+      </div>
+      <section class="m-card" id="debugLogsList"><div class="m-card-pad m-row-summary">Loading...</div></section>
+    </div>
+  </main>
+
+  <!-- iOS-style Frosted Floating Bottom Navigation -->
+  <nav class="m-nav-dock">
+    <div class="m-glass-nav">
+      <button id="nav-sync" class="m-nav-item active" onclick="switchTab('sync')">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1125 636Q1125 585 1107.5 547.5Q1090 510 1051 477L751 225Q708 189 665 189Q622 189 579 225L279 477Q240 510 222.5 547.5Q205 585 205 636L205 1011Q205 1074 238.5 1107.5Q272 1141 335 1141L473 1141Q499 1141 513.5 1127Q528 1113 528 1086L528 884Q528 833 555 806.5Q582 780 632 780L698 780Q748 780 775 806.5Q802 833 802 884L802 1086Q802 1113 816.5 1127Q831 1141 857 1141L995 1141Q1058 1141 1091.5 1108Q1125 1075 1125 1011Z"/></svg>
+        <span>Sync</span>
+      </button>
+      <button id="nav-apps" class="m-nav-item" onclick="switchTab('apps')">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M455 284Q492 284 507 289Q518 293 526 300.5Q534 308 537 318Q539 326 540 339Q541 352 541 374L541 452Q541 474 540 487Q539 500 537 508Q534 518 526 525.5Q518 533 507 537Q492 542 455 542L440 542L386 542L371 542Q334 542 319 537Q308 533 300 525.5Q292 518 289 508Q285 495 285 452L285 374Q285 352 286 339Q287 326 289 318Q292 308 300 300.5Q308 293 319 289Q334 284 371 284L386 284L440 284ZM456 628Q508 628 539 617Q565 608 584.5 587.5Q604 567 615 540Q623 521 625 497Q627 473 627 433L627 393Q627 353 625 329Q623 305 615 286Q604 259 584.5 238.5Q565 218 539 209Q508 198 456 198L370 198Q318 198 287 209Q261 218 241.5 238.5Q222 259 211 286Q203 305 201 329Q199 353 199 393L199 433Q199 473 201 497Q203 521 211 540Q222 567 241.5 587.5Q261 608 287 617Q318 628 370 628ZM959 284Q996 284 1011 289Q1022 293 1030 300.5Q1038 308 1041 318Q1043 326 1044 339Q1045 352 1045 374L1045 452Q1045 474 1044 487Q1043 500 1041 508Q1038 518 1030 525.5Q1022 533 1011 537Q996 542 959 542L944 542L890 542L875 542Q838 542 823 537Q812 533 804 525.5Q796 518 793 508Q789 495 789 452L789 374Q789 352 790 339Q791 326 793 318Q796 308 804 300.5Q812 293 823 289Q838 284 875 284L890 284L944 284ZM960 628Q1012 628 1043 617Q1069 608 1088.5 587.5Q1108 567 1119 540Q1127 521 1129 497Q1131 473 1131 433L1131 393Q1131 353 1129 329Q1127 305 1119 286Q1108 259 1088.5 238.5Q1069 218 1043 209Q1012 198 960 198L874 198Q822 198 791 209Q765 218 745.5 238.5Q726 259 715 286Q707 305 705 329Q703 353 703 393L703 433Q703 473 705 497Q707 521 715 540Q726 567 745.5 587.5Q765 608 791 617Q822 628 874 628ZM455 788Q492 788 507 793Q518 797 526 804.5Q534 812 537 822Q539 830 540 843Q541 856 541 878L541 956Q541 978 540 991Q539 1004 537 1012Q534 1022 526 1029.5Q518 1037 507 1041Q492 1046 455 1046L440 1046L386 1046L371 1046Q334 1046 319 1041Q308 1037 300 1029.5Q292 1022 289 1012Q285 999 285 956L285 878Q285 856 286 843Q287 830 289 822Q292 812 300 804.5Q308 797 319 793Q334 788 371 788L386 788L440 788ZM456 1132Q508 1132 539 1121Q565 1112 584.5 1091.5Q604 1071 615 1044Q623 1025 625 1001Q627 977 627 937L627 897Q627 857 625 833Q623 809 615 790Q604 763 584.5 742.5Q565 722 539 713Q508 702 456 702L370 702Q318 702 287 713Q261 722 241.5 742.5Q222 763 211 790Q203 809 201 833Q199 857 199 897L199 937Q199 977 201 1001Q203 1025 211 1044Q222 1071 241.5 1091.5Q261 1112 287 1121Q318 1132 370 1132ZM959 788Q996 788 1011 793Q1022 797 1030 804.5Q1038 812 1041 822Q1043 830 1044 843Q1045 856 1045 878L1045 956Q1045 978 1044 991Q1043 1004 1041 1012Q1038 1022 1030 1029.5Q1022 1037 1011 1041Q996 1046 959 1046L944 1046L890 1046L875 1046Q838 1046 823 1041Q812 1037 804 1029.5Q796 1022 793 1012Q789 999 789 956L789 878Q789 856 790 843Q791 830 793 822Q796 812 804 804.5Q812 797 823 793Q838 788 875 788L890 788L944 788ZM960 1132Q1012 1132 1043 1121Q1069 1112 1088.5 1091.5Q1108 1071 1119 1044Q1127 1025 1129 1001Q1131 977 1131 937L1131 897Q1131 857 1129 833Q1127 809 1119 790Q1108 763 1088.5 742.5Q1069 722 1043 713Q1012 702 960 702L874 702Q822 702 791 713Q765 722 745.5 742.5Q726 763 715 790Q707 809 705 833Q703 857 703 897L703 937Q703 977 705 1001Q707 1025 715 1044Q726 1071 745.5 1091.5Q765 1112 791 1121Q822 1132 874 1132Z"/></svg>
+        <span>Apps</span>
+        <span id="appsBadge" class="m-nav-badge"></span>
+      </button>
+      <button id="nav-backups" class="m-nav-item" onclick="switchTab('backups')">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M640 667Q665 671 689 667Q706 665 743 647L757 641L1098 492L1113 485Q1146 470 1159.5 461.5Q1173 453 1177 444Q1182 434 1182 423Q1182 412 1177 403Q1173 393 1160 385.5Q1147 378 1110 360Q1106 359 1098 355L757 205Q709 183 689 179Q665 175 640 179Q620 183 572 205L231 355Q223 359 219 360Q182 378 169 385.5Q156 393 152 403Q147 412 147 423Q147 434 152 444Q156 453 169.5 461.5Q183 470 216 485L231 492L572 641L586 647Q623 665 640 667ZM641 1150Q665 1154 688 1150Q711 1146 753 1126L1094 980Q1132 964 1150 953.5Q1168 943 1175 934Q1181 925 1181 913.5Q1181 902 1175 892Q1169 882 1151.5 871Q1134 860 1096 843L1071 832Q1067 831 1063 832L981 867Q976 869 976 875.5Q976 882 981 884L1022 903Q1031 907 1031.5 913Q1032 919 1024 922L699 1058Q683 1065 673 1066Q665 1067 656 1066Q646 1065 630 1058L304 922Q297 919 297.5 913Q298 907 305 904L349 884Q354 882 353.5 875.5Q353 869 348 867L266 832Q262 831 258 832L233 843Q192 861 175 871Q158 881 154 892Q149 902 149 912.5Q149 923 154 934Q159 944 176 953Q193 962 235 980L576 1126Q618 1146 641 1150ZM641 908Q665 912 688 908Q706 905 737 891Q745 888 753 885L1094 738Q1139 719 1154 710.5Q1169 702 1175 692Q1181 682 1180.5 671Q1180 660 1175 650Q1169 639 1152 628.5Q1135 618 1096 601L1077 592Q1072 590 1069 592L989 629Q983 631 983 637Q983 643 989 645L1022 661Q1032 666 1031.5 671.5Q1031 677 1022 681L699 815L690 819Q679 824 673 825Q665 826 656 825Q650 824 639 819L630 815L307 681Q298 677 297.5 671.5Q297 666 304 663L340 645Q346 643 346 637Q346 631 340 629L260 592Q257 590 252 592L233 601Q192 619 175 629Q158 639 154 650Q149 660 149 670.5Q149 681 154 692Q159 702 176 711Q193 720 235 738L576 885Q584 888 592 891Q623 905 641 908ZM655 584Q648 583 627 574L305 433Q297 430 297 424Q297 418 305 414L627 272Q648 263 655 262Q665 261 674 262Q681 263 702 272L1024 414Q1032 418 1032 424Q1032 430 1024 433L702 574Q681 583 674 584Q665 585 655 584Z"/></svg>
+        <span>Backups</span>
+        <span id="backupsBadge" class="m-nav-badge"></span>
+      </button>
+      <button id="nav-logs" class="m-nav-item" onclick="switchTab('logs')">
+        <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M780 1173Q876 1173 917 1169.5Q958 1166 987 1151Q1041 1123 1066 1072Q1081 1043 1084.5 1002Q1088 961 1088 865L1088 310Q1088 262 1086.5 241.5Q1085 221 1078 207Q1065 181 1038 167Q1024 159 1003.5 157.5Q983 156 935 156L548 156Q453 156 412 159.5Q371 163 341 178Q288 207 263 257Q248 286 244.5 327Q241 368 241 464L241 1019Q241 1067 242.5 1087.5Q244 1108 251 1122Q264 1148 291 1162Q305 1170 325.5 1171.5Q346 1173 394 1173ZM357 1087Q340 1087 333 1078Q326 1069 326 1046L326 419Q326 364 328 340Q330 316 338 300Q354 270 384 254Q401 246 424.5 244Q448 242 504 242L963 242Q988 242 995.5 250Q1003 258 1003 284L1003 911Q1003 965 1001 989Q999 1013 990 1029Q976 1058 944 1075Q928 1083 904.5 1085Q881 1087 825 1087ZM698 923Q716 923 724 916Q732 909 732 892L732 867Q732 851 723.5 844.5Q715 838 698 838L479 838Q461 838 453 844.5Q445 851 445 869L445 892Q445 909 453 916Q461 923 479 923ZM851 491Q868 491 876 484Q884 477 884 460L884 435Q884 419 876 412.5Q868 406 851 406L477 406Q461 406 453 413Q445 420 445 435L445 460Q445 477 453.5 484Q462 491 477 491ZM851 708Q868 708 876 701Q884 694 884 677L884 652Q884 636 876 629.5Q868 623 851 623L477 623Q461 623 453 630Q445 637 445 652L445 677Q445 694 453.5 701Q462 708 477 708Z"/></svg>
+        <span>Logs</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Miuix Floating Dropdown -->
+  <div id="ddBg" class="m-dd-bg" onclick="if(event.target===this) closeDropdown()">
+    <div id="ddMenu" class="m-dd-menu"></div>
+  </div>
+
+  <!-- Miuix Centered Dialog / Viewer / Appearance -->
+  <div id="modalBg" class="m-modal-bg" onclick="if(event.target===this) closeModal(false)">
+    <div class="m-dialog">
+      <div id="modalTitle" class="m-dialog-title"></div>
+      <div id="modalBody" class="m-dialog-body"></div>
+      <div id="modalCustom" style="display:none; margin-bottom:14px;"></div>
+      <pre id="modalPre" class="m-console" style="display:none; margin-bottom:16px; max-height:52vh;"></pre>
+      <div id="modalActions" class="m-dialog-actions"></div>
+    </div>
+  </div>
+
+<script>
+const DEFAULT_MOD = "/data/adb/modules/user_app_sync";
+const MOD_DIR = (() => {
+  try {
+    if (window.ksu && typeof ksu.moduleInfo === "function") {
+      const info = JSON.parse(ksu.moduleInfo() || "{}");
+      if (info && typeof info.moduleDir === "string" && info.moduleDir.startsWith("/data/adb/")) {
+        return info.moduleDir.replace(/\/+$/, "");
+      }
+    }
+  } catch(_) {}
+  return DEFAULT_MOD;
+})();
+const INSPECT = MOD_DIR + "/scripts/inspect.sh";
+const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
+
+let cbId = 0, users = [], dstUser = "", apps = [], selectedPkgs = [], multiMode = false, appFilter = "u0", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+
+try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
+
+window.addEventListener("scroll", () => {
+  document.getElementById("topbar").classList.toggle("scrolled", window.scrollY > 36);
+}, { passive: true });
+
+(function setupKeyboardDockGuard() {
+  let maxH = window.innerHeight;
+  function updateKbdState() {
+    const vvH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    if (vvH > maxH) maxH = vvH;
+    const active = document.activeElement;
+    const isInput = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+    const shrunk = (maxH - vvH) > 140;
+    document.documentElement.classList.toggle("m-kbd-open", Boolean(isInput && shrunk));
+  }
+  window.addEventListener("focusin", () => setTimeout(updateKbdState, 80));
+  window.addEventListener("focusout", () => setTimeout(updateKbdState, 80));
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateKbdState);
+  } else {
+    window.addEventListener("resize", updateKbdState);
+  }
+})();
+
+if (window.matchMedia) {
+  try {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      if ((localStorage.getItem("mx_theme") || "system") === "system") syncThemeVars();
+    });
+  } catch(_) {}
+}
+
+function syncThemeVars() {
+  const theme = localStorage.getItem("mx_theme") || "system";
+  const amoled = localStorage.getItem("mx_amoled") !== "0";
+  const blur = localStorage.getItem("mx_blur") !== "0";
+  const scale = localStorage.getItem("mx_scale") || "0.9";
+  const isDark = theme === "dark" || (theme === "system" && (!window.matchMedia || window.matchMedia("(prefers-color-scheme: dark)").matches));
+  const root = document.documentElement;
+  root.classList.toggle("m-dark", isDark);
+  root.classList.toggle("m-no-amoled", !amoled);
+  root.classList.toggle("m-no-blur", !blur);
+  root.style.setProperty("--m-scale", scale);
+}
+
+function openAppearanceModal() {
+  modalResolve = null;
+  document.getElementById("modalTitle").textContent = "Appearance";
+  document.getElementById("modalBody").style.display = "none";
+  document.getElementById("modalPre").style.display = "none";
+  const box = document.getElementById("modalCustom");
+  box.style.display = "block";
+
+  const curTheme = localStorage.getItem("mx_theme") || "system";
+  const curAmoled = localStorage.getItem("mx_amoled") !== "0";
+  const curBlur = localStorage.getItem("mx_blur") !== "0";
+  const curScale = localStorage.getItem("mx_scale") || "0.9";
+
+  box.innerHTML = `
+    <div style="font-size:12.5px;color:var(--m-summary);margin-bottom:6px;">Theme mode</div>
+    <div class="m-seg">
+      <button class="m-seg-btn ${curTheme==='system'?'active':''}" onclick="setThemePref('system', this)">System</button>
+      <button class="m-seg-btn ${curTheme==='light'?'active':''}" onclick="setThemePref('light', this)">Light</button>
+      <button class="m-seg-btn ${curTheme==='dark'?'active':''}" onclick="setThemePref('dark', this)">Dark</button>
+    </div>
+
+    <div style="font-size:12.5px;color:var(--m-summary);margin-bottom:6px;">Page scale</div>
+    <div class="m-seg">
+      <button class="m-seg-btn ${curScale==='0.85'?'active':''}" onclick="setScalePref('0.85', this)">85%</button>
+      <button class="m-seg-btn ${curScale==='0.9'?'active':''}" onclick="setScalePref('0.9', this)">90%</button>
+      <button class="m-seg-btn ${curScale==='1'?'active':''}" onclick="setScalePref('1', this)">100%</button>
+    </div>
+
+    <div class="m-row" style="padding:8px 2px; min-height:44px;">
+      <div class="m-row-main"><div class="m-row-title" style="font-size:14.5px;">Pure black background</div></div>
+      <label class="m-switch"><input type="checkbox" ${curAmoled?'checked':''} onchange="localStorage.setItem('mx_amoled', this.checked?'1':'0'); syncThemeVars();" /><span class="m-slider"></span></label>
+    </div>
+    <div class="m-row" style="padding:8px 2px; min-height:44px;">
+      <div class="m-row-main"><div class="m-row-title" style="font-size:14.5px;">Translucent glass blur</div></div>
+      <label class="m-switch"><input type="checkbox" ${curBlur?'checked':''} onchange="localStorage.setItem('mx_blur', this.checked?'1':'0'); syncThemeVars();" /><span class="m-slider"></span></label>
+    </div>
+  `;
+
+  const act = document.getElementById("modalActions");
+  act.innerHTML = "";
+  const ok = document.createElement("button");
+  ok.className = "m-btn"; ok.textContent = "Done";
+  ok.onclick = () => closeModal(true);
+  act.appendChild(ok);
+  document.getElementById("modalBg").classList.add("open");
+}
+
+function setThemePref(v, btn) {
+  localStorage.setItem("mx_theme", v);
+  btn.parentElement.querySelectorAll(".m-seg-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  syncThemeVars();
+}
+function setScalePref(v, btn) {
+  localStorage.setItem("mx_scale", v);
+  btn.parentElement.querySelectorAll(".m-seg-btn").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  syncThemeVars();
+}
+
+const TAB_TITLES = {
+  sync: "App Data Sync",
+  apps: "Applications",
+  backups: "Backups",
+  logs: "Logs"
+};
+
+function switchTab(name) {
+  ["sync", "apps", "backups", "logs"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("active", t === name);
+    document.getElementById("nav-" + t).classList.toggle("active", t === name);
+  });
+  document.getElementById("largeTitle").textContent = TAB_TITLES[name] || "App Data Sync";
+  document.getElementById("topbarTitle").textContent = TAB_TITLES[name] || "App Data Sync";
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (name === "sync") syncSelectionView();
+}
+
+function sq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
+function validPkg(p) { return /^[A-Za-z0-9._]+$/.test(p) && p.includes(".") && !p.startsWith(".") && !p.endsWith(".") && !p.includes(".."); }
+function validLogName(n) { return /^[A-Za-z0-9._-]+\.log$/.test(n); }
+function isSelected(pkg) { return selectedPkgs.indexOf(pkg) !== -1; }
+
+const BUSY_TEXT = { users: "Reading Android users", packages: "Listing apps", app_info: "Measuring app data", batch_info: "Measuring selected apps", backups: "Loading restore points", logs: "Loading logs" };
+const busyJobs = new Map();
+function renderBusy() {
+  let el = document.getElementById("busyPill");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "busyPill";
+    el.setAttribute("role", "status");
+    el.innerHTML = "<i></i><span></span>";
+    document.body.appendChild(el);
+  }
+  const list = [...busyJobs.values()];
+  el.classList.toggle("show", list.length > 0);
+  if (list.length) el.lastChild.textContent = list[list.length - 1] + "…";
+}
+
+// spawn() is asynchronous; exec() blocks the whole WebView until the command ends.
+function ksuExec(cmd) {
+  return new Promise((resolve, reject) => {
+    const k = window.ksu;
+    if (!k || (typeof k.spawn !== "function" && typeof k.exec !== "function")) {
+      return reject(new Error("KernelSU JS bridge unavailable"));
+    }
+    const id = ++cbId, cb = "_ksu_cb_" + id;
+    const sub = (cmd.match(/\.sh'? (\w+)/) || [])[1];
+    if (BUSY_TEXT[sub]) { busyJobs.set(id, BUSY_TEXT[sub]); renderBusy(); }
+    const done = (errno, stdout, stderr) => {
+      delete window[cb];
+      if (busyJobs.delete(id)) renderBusy();
+      resolve({ errno: Number(errno), stdout: stdout || "", stderr: stderr || "" });
+    };
+    try {
+      if (typeof k.spawn === "function" && !cmd.endsWith("&")) {
+        const out = [], err = [];
+        window[cb] = {
+          stdout: { emit: (_, d) => out.push(d) },
+          stderr: { emit: (_, d) => err.push(d) },
+          emit: (ev, code) => { if (ev === "exit") done(code, out.join("\n"), err.join("\n")); }
+        };
+        k.spawn(cmd, "[]", "{}", cb);
+      } else {
+        window[cb] = done;
+        setTimeout(() => k.exec(cmd, "{}", cb), 50);
+      }
+    } catch (e) { done(1, "", String(e)); }
+  });
+}
+
+function logJs(msg) {
+  const safe = String(msg).replace(/[^a-zA-Z0-9 .,:;_()[\]=\/-]/g, " ").slice(0, 300);
+  ksuExec(`sh ${sq(INSPECT)} log_js ${sq(safe)}`).catch(() => {});
+}
+
+window.onerror = (msg, src, line) => logJs(`JS_ERR ${msg} line=${line}`);
+window.onunhandledrejection = (e) => logJs(`PROMISE_ERR ${e && e.reason ? e.reason : "unknown"}`);
+
+function toast(msg) {
+  try { if (window.ksu && typeof ksu.toast === "function") ksu.toast(msg); } catch(_) {}
+}
+
+function monogramColor() {
+  return "var(--m-tertiary-container)";
+}
+
+function appIconHtml(pkg, label) {
+  const ch = escapeHtml(((label || pkg || "?").trim()[0] || "?").toUpperCase());
+  const bg = monogramColor();
+  return `<img src="ksu://icon/${encodeURIComponent(pkg)}" loading="lazy" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="m-app-fallback" style="display:none;background:${bg};">${ch}</div>`;
+}
+
+function showConfirmModal(title, body, okText, isDanger) {
+  return new Promise(resolve => {
+    modalResolve = resolve;
+    document.getElementById("modalTitle").textContent = title;
+    const b = document.getElementById("modalBody");
+    b.style.display = "block"; b.textContent = body;
+    document.getElementById("modalCustom").style.display = "none";
+    document.getElementById("modalPre").style.display = "none";
+    const act = document.getElementById("modalActions");
+    act.innerHTML = "";
+    const cBtn = document.createElement("button");
+    cBtn.className = "m-btn sec"; cBtn.textContent = "Cancel";
+    cBtn.onclick = () => closeModal(false);
+    const oBtn = document.createElement("button");
+    oBtn.className = "m-btn" + (isDanger ? " err-soft" : "");
+    oBtn.textContent = okText || "Confirm";
+    oBtn.onclick = () => closeModal(true);
+    act.appendChild(cBtn); act.appendChild(oBtn);
+    document.getElementById("modalBg").classList.add("open");
+  });
+}
+
+function openUserDropdown() {
+  const targets = users.filter(u => u.id !== "0");
+  if (!targets.length) { toast("No secondary user found"); return; }
+  const rowRect = document.getElementById("dstRow").getBoundingClientRect();
+  const menu = document.getElementById("ddMenu");
+  menu.innerHTML = "";
+  targets.forEach(u => {
+    const item = document.createElement("div");
+    item.className = "m-dd-item" + (u.id === dstUser ? " sel" : "");
+    item.innerHTML = `
+      <div>
+        <div>User ${escapeHtml(u.id)} &middot; ${escapeHtml(u.name)}</div>
+        <div style="font-size:11.5px;opacity:.7;">${u.running ? "Unlocked" : "Locked"}</div>
+      </div>
+      ${u.id === dstUser ? '<svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1155 303Q1162 294 1160.5 283Q1159 272 1150 265L1122 242Q1113 235 1102 236.5Q1091 238 1084 247L532 956Q530 959 527 959Q524 959 522 956L241 602Q234 594 223 592.5Q212 591 203 598L175 621Q166 628 164.5 639Q163 650 170 658L486 1054Q496 1067 510.5 1072Q525 1077 539.5 1073Q554 1069 563 1057Z"/></svg>' : ""}
+    `;
+    item.onclick = async () => {
+      closeDropdown();
+      if (dstUser !== u.id) {
+        dstUser = u.id;
+        selectedPkgs = [];
+        multiMode = false;
+        batchInspect = [];
+        blockedSysUid = false;
+        lastInspectedKey = "";
+        document.getElementById("infoCard").style.display = "none";
+        updateUserUI();
+        await loadApps();
+      }
+    };
+    menu.appendChild(item);
+  });
+  menu.style.right = "16px";
+  menu.style.top = (rowRect.bottom + 4) + "px";
+  document.getElementById("ddBg").classList.add("open");
+  const mh = menu.offsetHeight || 180;
+  menu.style.top = Math.max(16, Math.min(rowRect.bottom + 4, window.innerHeight - mh - 24)) + "px";
+}
+
+function closeDropdown() {
+  document.getElementById("ddBg").classList.remove("open");
+}
+
+function openLogModal(name, content) {
+  modalResolve = null;
+  document.getElementById("modalTitle").textContent = name;
+  document.getElementById("modalBody").style.display = "none";
+  document.getElementById("modalCustom").style.display = "none";
+  const pre = document.getElementById("modalPre");
+  pre.style.display = "block";
+  pre.textContent = content || "(empty)";
+  const act = document.getElementById("modalActions");
+  act.innerHTML = "";
+  const eBtn = document.createElement("button");
+  eBtn.className = "m-btn sec"; eBtn.textContent = "Export .txt";
+  eBtn.onclick = async () => {
+    try {
+      const r = await ksuExec(`sh ${sq(INSPECT)} export_log ${sq(name)}`);
+      toast(r.errno === 0 ? "Saved to Download as .txt" : "Export failed");
+    } catch(_) {
+      toast("Export failed");
+    }
+  };
+  const cBtn = document.createElement("button");
+  cBtn.className = "m-btn"; cBtn.textContent = "Close";
+  cBtn.onclick = () => closeModal(false);
+  act.appendChild(eBtn); act.appendChild(cBtn);
+  document.getElementById("modalBg").classList.add("open");
+}
+
+function closeModal(val) {
+  document.getElementById("modalBg").classList.remove("open");
+  if (modalResolve) { const fn = modalResolve; modalResolve = null; fn(val); }
+}
+
+async function initAll() {
+  try {
+    await loadUsers();
+    await Promise.all([loadApps(), loadBackups(), loadLogs(), pollStatusOnce()]);
+  } catch (err) {
+    logJs(`initAll_ERR ${err && err.message ? err.message : err}`);
+    toast("Failed to query KernelSU root bridge");
+  }
+}
+
+async function loadUsers() {
+  const res = await ksuExec(`sh ${sq(INSPECT)} users`);
+  if (res.errno !== 0) {
+    users = [];
+    updateUserUI();
+    return;
+  }
+  users = res.stdout.trim().split("\n").filter(Boolean).map(line => {
+    const [id, name, running] = line.split("|");
+    return { id, name, running: running === "1" };
+  });
+
+  const u0 = users.find(u => u.id === "0");
+  document.getElementById("srcLabel").textContent = u0 ? `User 0 · ${u0.name}` : "User 0";
+
+  const targets = users.filter(u => u.id !== "0");
+  if (!dstUser || !targets.some(u => u.id === dstUser)) {
+    const u10 = targets.find(u => u.id === "10");
+    dstUser = u10 ? "10" : (targets[0]?.id || "");
+  }
+  updateUserUI();
+}
+
+function updateUserUI() {
+  const dU = users.find(u => u.id === dstUser);
+  const lbl = document.getElementById("dstLabel");
+  const sub = document.getElementById("dstSub");
+
+  if (!dstUser || !dU) {
+    lbl.textContent = "None";
+    sub.textContent = "Create a secondary user in Android Settings";
+  } else {
+    lbl.textContent = `User ${dU.id} · ${dU.name}`;
+    sub.textContent = dU.running ? "Unlocked · existing app data replaced on sync" : "Locked · switch to this user and unlock once";
+  }
+  updateChipLabels();
+  updatePickedAppSummary();
+  updateHeroCard();
+  updateSyncBtn();
+}
+
+function updateChipLabels() {
+  const n = dstUser || "?";
+  const count = fn => apps.filter(fn).length;
+  document.getElementById("chip-u0").textContent = `User 0 (${count(a => a.inSrc)})`;
+  document.getElementById("chip-dst").textContent = `User ${n} (${count(a => a.inDst)})`;
+  document.getElementById("chip-new").textContent = `Not in ${n} (${count(a => a.inSrc && !a.inDst)})`;
+}
+
+function updateHeroCard() {
+  const card = document.getElementById("heroStatusCard");
+  const title = document.getElementById("heroTitle");
+  const sub = document.getElementById("heroSub");
+  const wm = document.getElementById("heroWatermark");
+  const dU = users.find(u => u.id === dstUser);
+
+  card.className = "m-status-card";
+  const icoOk = '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>';
+  const icoWarn = '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
+  const icoRun = '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>';
+
+  if (runState === "RUNNING") {
+    card.classList.add("run");
+    title.textContent = "Syncing in Progress";
+    sub.textContent = selectedPkgs.length > 1
+      ? `Cloning ${selectedPkgs.length} apps to User ${dstUser}...`
+      : selectedPkgs.length === 1
+        ? `Cloning ${selectedPkgs[0]} to User ${dstUser}...`
+        : "Job is currently running...";
+    wm.innerHTML = icoRun;
+  } else if (!dstUser || !dU) {
+    card.classList.add("err");
+    title.textContent = "No Target User";
+    sub.textContent = "No secondary user found. User 0 cannot be targeted.";
+    wm.innerHTML = icoWarn;
+  } else if (!dU.running) {
+    card.classList.add("warn");
+    title.textContent = `User ${dU.id} is Locked`;
+    sub.textContent = `Switch to User ${dU.id} and unlock it once before syncing.`;
+    wm.innerHTML = icoWarn;
+  } else if (runState === "FAILED") {
+    card.classList.add("err");
+    title.textContent = "Last Job Failed";
+    sub.textContent = "Target data check or script failed — inspect Output or Logs tab.";
+    wm.innerHTML = icoWarn;
+  } else if (runState === "DONE") {
+    title.textContent = "Completed";
+    sub.textContent = `User 0 stayed read-only · User ${dU.id} updated cleanly.`;
+    wm.innerHTML = icoOk;
+  } else {
+    title.textContent = "Working";
+    sub.textContent = `User 0 strictly read-only · Target User ${dU.id} unlocked · v1.0.9`;
+    wm.innerHTML = icoOk;
+  }
+}
+
+function updatePickedAppSummary() {
+  const sum = document.getElementById("pickedAppSummary");
+  const badge = document.getElementById("pickedAppBadge");
+  if (!selectedPkgs.length) {
+    sum.textContent = "Tap to choose app(s) from User 0";
+    badge.textContent = apps.length ? `${apps.filter(a => a.inSrc).length} apps` : "Browse";
+  } else if (selectedPkgs.length === 1) {
+    const pkg = selectedPkgs[0];
+    const found = apps.find(a => a.pkg === pkg);
+    sum.textContent = found && found.label ? `${found.label} (${pkg})` : pkg;
+    badge.textContent = "Change";
+  } else {
+    const names = selectedPkgs.slice(0, 2).map(p => {
+      const f = apps.find(a => a.pkg === p);
+      return (f && f.label) ? f.label : p;
+    });
+    const extra = selectedPkgs.length > 2 ? ` +${selectedPkgs.length - 2} more` : "";
+    sum.textContent = `${selectedPkgs.length} apps: ${names.join(", ")}${extra}`;
+    badge.textContent = `${selectedPkgs.length} selected`;
+  }
+}
+
+let appsSeq = 0;
+async function loadApps() {
+  const seq = ++appsSeq;
+  if (!dstUser) { apps = []; updateChipLabels(); renderApps(); return; }
+  const sys = document.getElementById("incSys").checked ? "1" : "0";
+  document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Loading packages...</div></section>';
+  const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(dstUser)} ${sq(sys)}`);
+  if (seq !== appsSeq) return;
+  if (res.errno !== 0) {
+    apps = [];
+    updateChipLabels();
+    document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Failed to load packages.</div></section>';
+    updateAppsHeader(0);
+    return;
+  }
+  apps = res.stdout.trim().split("\n").filter(Boolean).map(line => {
+    const [pkg, inSrc, inDst] = line.split("|");
+    return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: "" };
+  }).filter(a => validPkg(a.pkg));
+
+  try {
+    if (window.ksu && typeof ksu.getPackagesInfo === "function" && apps.length) {
+      const map = {};
+      for (let i = 0; i < apps.length; i += 20) {
+        await new Promise(r => setTimeout(r, 0));
+        const chunk = apps.slice(i, i + 20).map(a => a.pkg);
+        const infoArr = JSON.parse(ksu.getPackagesInfo(JSON.stringify(chunk)) || "[]");
+        infoArr.forEach(item => {
+          if (item && item.packageName && item.appLabel) map[item.packageName] = item.appLabel;
+        });
+      }
+      apps.forEach(a => { a.label = map[a.pkg] || ""; });
+    }
+  } catch(_) {}
+
+  const validSet = new Set(apps.filter(a => a.inSrc).map(a => a.pkg));
+  selectedPkgs = selectedPkgs.filter(p => validSet.has(p));
+  lastInspectedKey = "";
+
+  const b = document.getElementById("appsBadge");
+  b.textContent = String(validSet.size);
+  b.classList.toggle("show", validSet.size > 0);
+  updateChipLabels();
+  updatePickedAppSummary();
+  renderApps();
+  if (selectedPkgs.length) {
+    await inspectSelection(true);
+  } else {
+    document.getElementById("infoCard").style.display = "none";
+    updateSyncBtn();
+  }
+}
+
+function setAppFilter(f) {
+  appFilter = f;
+  ["u0", "dst", "new"].forEach(k => document.getElementById("chip-" + k).classList.toggle("active", k === f));
+  renderApps();
+}
+
+function clearSearch() {
+  document.getElementById("search").value = "";
+  renderApps();
+}
+
+function getFilteredApps() {
+  const input = document.getElementById("search");
+  const q = input.value.trim().toLowerCase();
+  document.getElementById("clearSearchBtn").style.display = q ? "inline-flex" : "none";
+  return apps.filter(a => {
+    if (appFilter === "u0" && !a.inSrc) return false;
+    if (appFilter === "dst" && !a.inDst) return false;
+    if (appFilter === "new" && (!a.inSrc || a.inDst)) return false;
+    return !q || a.pkg.toLowerCase().includes(q) || a.label.toLowerCase().includes(q);
+  });
+}
+
+function updateAppsHeader(filteredCount) {
+  const count = typeof filteredCount === "number" ? filteredCount : getFilteredApps().length;
+  const titleEl = document.getElementById("appsListTitle");
+  const actEl = document.getElementById("appsHeaderActions");
+  if (multiMode) {
+    titleEl.textContent = `${selectedPkgs.length} selected (${count})`;
+    actEl.innerHTML = `
+      <button class="m-btn sec sm" onclick="selectAllFiltered()">All</button>
+      <button class="m-btn sec sm" onclick="clearSelection()">Clear</button>
+      <button class="m-btn pri-soft sm" onclick="finishMultiSelect()">Done</button>
+    `;
+  } else {
+    const name = appFilter === "u0" ? "User 0 apps" : appFilter === "dst" ? `User ${dstUser} apps` : `Not in User ${dstUser}`;
+    titleEl.textContent = `${name} (${count})`;
+    actEl.innerHTML = `<button class="m-btn sec sm" onclick="toggleMultiMode(true)">Select</button>`;
+  }
+}
+
+function toggleMultiMode(force) {
+  multiMode = typeof force === "boolean" ? force : !multiMode;
+  updateAppsHeader();
+  refreshVisibleRowsUI();
+}
+
+function selectAllFiltered() {
+  const filtered = getFilteredApps();
+  const seen = new Set(selectedPkgs);
+  filtered.forEach(a => {
+    if (a.inSrc && !seen.has(a.pkg)) {
+      seen.add(a.pkg);
+      selectedPkgs.push(a.pkg);
+    }
+  });
+  lastInspectedKey = "";
+  refreshVisibleRowsUI();
+  updateAppsHeader(filtered.length);
+  updatePickedAppSummary();
+  updateSyncBtn();
+}
+
+function clearSelection() {
+  selectedPkgs = [];
+  batchInspect = [];
+  blockedSysUid = false;
+  lastInspectedKey = "";
+  document.getElementById("infoCard").style.display = "none";
+  refreshVisibleRowsUI();
+  updateAppsHeader();
+  updatePickedAppSummary();
+  updateSyncBtn();
+}
+
+function finishMultiSelect() {
+  multiMode = false;
+  updateAppsHeader();
+  if (selectedPkgs.length > 0) {
+    switchTab("sync");
+  } else {
+    refreshVisibleRowsUI();
+  }
+}
+
+function rowTagsHtml(inDst, sel, inSrc) {
+  const tag = !inSrc
+    ? `<span class="m-tag">USER ${escapeHtml(dstUser)} ONLY</span>`
+    : inDst
+    ? `<span class="m-tag pri">USER ${escapeHtml(dstUser)}</span>`
+    : `<span class="m-tag">NEW</span>`;
+  const selTag = sel ? `<span class="m-tag ok">SELECTED</span>` : "";
+  return `${tag}${selTag}`;
+}
+
+function updateRowSelectionUI(rowEl, pkg, inDst) {
+  const sel = isSelected(pkg);
+  rowEl.classList.toggle("selected", sel);
+  const stack = rowEl.querySelector(".m-tag-stack");
+  const app = apps.find(a => a.pkg === pkg);
+  if (stack) stack.innerHTML = rowTagsHtml(inDst, sel, !app || app.inSrc);
+}
+
+function refreshVisibleRowsUI() {
+  document.querySelectorAll("#pkgList .m-row[data-pkg]").forEach(rowEl => {
+    const pkg = rowEl.getAttribute("data-pkg");
+    const app = apps.find(a => a.pkg === pkg);
+    updateRowSelectionUI(rowEl, pkg, app ? app.inDst : false);
+  });
+}
+
+function toggleAppSelection(pkg, rowEl) {
+  const idx = selectedPkgs.indexOf(pkg);
+  if (idx >= 0) {
+    selectedPkgs.splice(idx, 1);
+  } else {
+    selectedPkgs.push(pkg);
+  }
+  lastInspectedKey = "";
+  const app = apps.find(a => a.pkg === pkg);
+  updateRowSelectionUI(rowEl, pkg, app ? app.inDst : false);
+  updateAppsHeader();
+  updatePickedAppSummary();
+  updateSyncBtn();
+}
+
+function renderApps() {
+  const list = document.getElementById("pkgList");
+  const filtered = getFilteredApps();
+  updateAppsHeader(filtered.length);
+
+  if (!filtered.length) {
+    list.innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">No matching packages.</div></section>';
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  filtered.forEach(a => {
+    const sel = isSelected(a.pkg);
+    const card = document.createElement("section");
+    card.className = "m-card";
+    const row = document.createElement("div");
+    row.className = "m-row tap" + (sel ? " selected" : "");
+    row.setAttribute("data-pkg", a.pkg);
+    row.oncontextmenu = e => { e.preventDefault(); return false; };
+
+    let lpTimer = null, lpFired = false, sx = 0, sy = 0;
+    row.addEventListener("pointerdown", e => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      lpFired = false;
+      if (!a.inSrc) return;
+      sx = e.clientX; sy = e.clientY;
+      lpTimer = setTimeout(() => {
+        lpFired = true;
+        lpTimer = null;
+        const firstMulti = !multiMode;
+        if (!multiMode) multiMode = true;
+        if (!isSelected(a.pkg)) {
+          selectedPkgs.push(a.pkg);
+          lastInspectedKey = "";
+        }
+        updateAppsHeader(filtered.length);
+        refreshVisibleRowsUI();
+        updatePickedAppSummary();
+        updateSyncBtn();
+        if (firstMulti) toast("Multi-select mode");
+      }, 420);
+    });
+    row.addEventListener("pointermove", e => {
+      if (lpTimer && (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8)) {
+        clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+    });
+    const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+    row.addEventListener("pointerup", clearLp);
+    row.addEventListener("pointercancel", clearLp);
+
+    row.onclick = e => {
+      if (lpFired) {
+        lpFired = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (!a.inSrc) {
+        toast(`Only in User ${dstUser}: nothing to copy from User 0`);
+        return;
+      }
+      if (multiMode) {
+        toggleAppSelection(a.pkg, row);
+      } else {
+        selectedPkgs = [a.pkg];
+        lastInspectedKey = "";
+        refreshVisibleRowsUI();
+        updatePickedAppSummary();
+        switchTab("sync");
+      }
+    };
+
+    const icon = `<div class="m-app-icon-wrap">${appIconHtml(a.pkg, a.label)}</div>`;
+    const main = a.label
+      ? `<div class="m-row-main"><div class="m-row-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(a.label)}</div><div class="m-pkg-ellipsis">${escapeHtml(a.pkg)}</div></div>`
+      : `<div class="m-row-main"><div class="m-row-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(a.pkg)}</div></div>`;
+
+    row.innerHTML = `${icon}${main}<div class="m-tag-stack">${rowTagsHtml(a.inDst, sel, a.inSrc)}</div>`;
+    card.appendChild(row);
+    frag.appendChild(card);
+  });
+
+  list.innerHTML = "";
+  list.appendChild(frag);
+}
+
+function syncSelectionView() {
+  if (!selectedPkgs.length) {
+    document.getElementById("infoCard").style.display = "none";
+    blockedSysUid = false;
+    batchInspect = [];
+    lastInspectedKey = "";
+    updateSyncBtn();
+    return;
+  }
+  const key = dstUser + ":" + selectedPkgs.join(",");
+  if (lastInspectedKey !== key) {
+    inspectSelection(false);
+  }
+}
+
+async function inspectSelection(force) {
+  if (!selectedPkgs.length || !dstUser) {
+    document.getElementById("infoCard").style.display = "none";
+    blockedSysUid = false;
+    batchInspect = [];
+    lastInspectedKey = "";
+    updateSyncBtn();
+    return;
+  }
+  const key = dstUser + ":" + selectedPkgs.join(",");
+  if (!force && lastInspectedKey === key) return;
+  lastInspectedKey = key;
+
+  if (selectedPkgs.length === 1) {
+    await inspectSingleApp(selectedPkgs[0]);
+  } else {
+    await inspectBatchApps();
+  }
+}
+
+async function inspectSingleApp(pkg) {
+  if (!validPkg(pkg)) return;
+  blockedSysUid = false;
+  batchInspect = [];
+  const found = apps.find(a => a.pkg === pkg);
+  const label = (found && found.label) ? found.label : pkg;
+
+  document.getElementById("infoCard").style.display = "block";
+  document.getElementById("selAppIcon").style.display = "";
+  document.getElementById("selAppIcon").innerHTML = appIconHtml(pkg, label);
+  document.getElementById("selAppName").textContent = label;
+  document.getElementById("selPkgTitle").textContent = pkg;
+  document.getElementById("selDstPill").textContent = "Inspecting...";
+  document.getElementById("selDstPill").className = "m-tag";
+  document.getElementById("appDetailsGrid").style.display = "";
+  document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Inspecting UID, SELinux, sizes...</div>';
+  document.getElementById("batchListSlot").style.display = "none";
+  document.getElementById("batchListSlot").innerHTML = "";
+  document.getElementById("appWarnSlot").innerHTML = "";
+  updateSyncBtn();
+
+  const askedUser = dstUser;
+  const res = await ksuExec(`sh ${sq(INSPECT)} app_info ${sq(pkg)} ${sq(dstUser)}`);
+  if (selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedUser !== dstUser) return;
+  if (res.errno !== 0) {
+    document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Inspection failed.</div>';
+    return;
+  }
+
+  const kv = {};
+  res.stdout.trim().split("\n").forEach(l => { const i = l.indexOf("="); if (i > 0) kv[l.slice(0,i)] = l.slice(i+1); });
+
+  if (found) {
+    found.inDst = kv.IN_DST === "1";
+    refreshVisibleRowsUI();
+  }
+
+  const pill = document.getElementById("selDstPill");
+  if (kv.IN_DST === "1") {
+    pill.textContent = `IN USER ${dstUser}`;
+    pill.className = "m-tag pri";
+  } else {
+    pill.textContent = "INSTALL-EXISTING";
+    pill.className = "m-tag";
+  }
+
+  document.getElementById("appDetailsGrid").innerHTML = `
+    <div>
+      <div class="m-kv-lbl">Target UID</div>
+      <div class="m-kv-val">${escapeHtml(kv.TARGET_UID || "-")}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">appId</div>
+      <div class="m-kv-val">${escapeHtml(kv.APP_ID || "-")}</div>
+    </div>
+    <div style="grid-column:1/-1;">
+      <div class="m-kv-lbl">SELinux Context</div>
+      <div class="m-kv-val mono">${escapeHtml(kv.TARGET_CTX || "-")}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">User 0 (CE / DE / Ext)</div>
+      <div class="m-kv-val">${escapeHtml(kv.SRC_CE_SZ)} / ${escapeHtml(kv.SRC_DE_SZ)} / ${escapeHtml(kv.SRC_EXT_SZ)}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">User ${escapeHtml(dstUser)} (CE / DE / Ext)</div>
+      <div class="m-kv-val">${escapeHtml(kv.DST_CE_SZ)} / ${escapeHtml(kv.DST_DE_SZ)} / ${escapeHtml(kv.DST_EXT_SZ)}</div>
+    </div>
+  `;
+
+  let warns = "";
+  const appIdNum = Number(kv.APP_ID);
+  if (!appIdNum || appIdNum < 10000) {
+    blockedSysUid = true;
+    warns += `<div class="m-notice err">System UID (&lt;10000) — syncing blocked to prevent system state corruption.</div>`;
+  }
+  if (kv.KEYSTORE_WARN === "1") {
+    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected — saved logins may require signing in again on User ${escapeHtml(dstUser)}.</div>`;
+  }
+  document.getElementById("appWarnSlot").innerHTML = warns;
+  updateSyncBtn();
+}
+
+async function inspectBatchApps() {
+  const pkgsSnapshot = selectedPkgs.slice();
+  blockedSysUid = false;
+  batchInspect = [];
+
+  document.getElementById("infoCard").style.display = "block";
+  document.getElementById("selAppIcon").style.display = "none";
+  document.getElementById("selAppName").textContent = `${pkgsSnapshot.length} Applications Selected`;
+  document.getElementById("selPkgTitle").textContent = `Batch queue → User ${dstUser}`;
+  document.getElementById("selDstPill").textContent = "Inspecting...";
+  document.getElementById("selDstPill").className = "m-tag";
+  document.getElementById("appDetailsGrid").style.display = "none";
+  document.getElementById("appDetailsGrid").innerHTML = "";
+  const slot = document.getElementById("batchListSlot");
+  slot.style.display = "flex";
+  slot.innerHTML = '<div class="m-row-summary">Inspecting selected packages...</div>';
+  document.getElementById("appWarnSlot").innerHTML = "";
+  updateSyncBtn();
+
+  const items = [];
+  for (let i = 0; i < pkgsSnapshot.length; i += 60) {
+    const chunk = pkgsSnapshot.slice(i, i + 60);
+    const args = chunk.map(sq).join(" ");
+    const res = await ksuExec(`sh ${sq(INSPECT)} batch_info ${sq(dstUser)} ${args}`);
+    if (selectedPkgs.join(",") !== pkgsSnapshot.join(",")) return;
+    if (res.errno !== 0) {
+      slot.innerHTML = '<div class="m-row-summary">Batch inspection failed.</div>';
+      return;
+    }
+    res.stdout.trim().split("\n").filter(Boolean).forEach(line => {
+      const [pkg, appIdStr, inDstStr, ksStr, srcCeSz, dstCeSz] = line.split("|");
+      items.push({
+        pkg,
+        appId: Number(appIdStr) || 0,
+        inDst: inDstStr === "1",
+        keystoreWarn: ksStr === "1",
+        srcCeSz: srcCeSz || "0",
+        dstCeSz: dstCeSz || "0"
+      });
+    });
+  }
+
+  batchInspect = items;
+  let inDstCount = 0;
+  const blocked = [];
+  const ksApps = [];
+  slot.innerHTML = "";
+
+  items.forEach(item => {
+    const found = apps.find(a => a.pkg === item.pkg);
+    if (found) found.inDst = item.inDst;
+    const label = (found && found.label) ? found.label : item.pkg;
+    const isBlocked = !item.appId || item.appId < 10000;
+    if (isBlocked) blocked.push(item.pkg);
+    if (item.keystoreWarn) ksApps.push(label);
+    if (item.inDst) inDstCount++;
+
+    const tagHtml = isBlocked
+      ? `<span class="m-tag err">SYS UID</span>`
+      : item.inDst
+        ? `<span class="m-tag pri">USER ${escapeHtml(dstUser)}</span>`
+        : `<span class="m-tag">NEW</span>`;
+
+    const row = document.createElement("div");
+    row.className = "m-batch-item";
+    row.innerHTML = `
+      <div class="m-app-icon-wrap">${appIconHtml(item.pkg, label)}</div>
+      <div class="m-row-main">
+        <div class="m-row-title" style="font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(label)}</div>
+        <div class="m-pkg-ellipsis" style="font-size:12px;">${escapeHtml(item.srcCeSz)} → ${escapeHtml(item.dstCeSz)}</div>
+      </div>
+      ${tagHtml}
+      <button class="m-icon-btn" style="width:28px;height:28px;" aria-label="Remove" onclick="removePkgFromSelection('${escapeHtml(item.pkg)}')">
+        <svg class="m-ico" style="width:14px;height:14px;color:var(--m-actions);" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    `;
+    slot.appendChild(row);
+  });
+
+  refreshVisibleRowsUI();
+  blockedSysUid = blocked.length > 0;
+  document.getElementById("selPkgTitle").textContent = `${inDstCount} in User ${dstUser} · ${items.length - inDstCount} new`;
+  const pill = document.getElementById("selDstPill");
+  if (blockedSysUid) {
+    pill.textContent = `${blocked.length} BLOCKED`;
+    pill.className = "m-tag err";
+  } else {
+    pill.textContent = `BATCH (${items.length})`;
+    pill.className = "m-tag pri";
+  }
+
+  let warns = "";
+  if (blockedSysUid) {
+    warns += `<div class="m-notice err">System UID (&lt;10000) package(s) blocked: ${escapeHtml(blocked.join(", "))}.<div style="margin-top:8px;"><button class="m-btn err-soft sm" onclick="removeBlockedFromSelection()">Remove ${blocked.length} blocked</button></div></div>`;
+  }
+  if (ksApps.length) {
+    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected in: ${escapeHtml(ksApps.join(", "))} — logins may require signing in again on User ${escapeHtml(dstUser)}.</div>`;
+  }
+  document.getElementById("appWarnSlot").innerHTML = warns;
+  updateSyncBtn();
+}
+
+function removePkgFromSelection(pkg) {
+  selectedPkgs = selectedPkgs.filter(p => p !== pkg);
+  lastInspectedKey = "";
+  updatePickedAppSummary();
+  refreshVisibleRowsUI();
+  updateAppsHeader();
+  inspectSelection(true);
+}
+
+function removeBlockedFromSelection() {
+  const blockedSet = new Set(batchInspect.filter(x => !x.appId || x.appId < 10000).map(x => x.pkg));
+  selectedPkgs = selectedPkgs.filter(p => !blockedSet.has(p));
+  lastInspectedKey = "";
+  updatePickedAppSummary();
+  refreshVisibleRowsUI();
+  updateAppsHeader();
+  inspectSelection(true);
+}
+
+function updateSyncBtn() {
+  const btn = document.getElementById("syncBtn");
+  const dU = users.find(u => u.id === dstUser);
+  const running = runState === "RUNNING";
+  if (!selectedPkgs.length || !dstUser || dstUser === "0" || !dU || !dU.running || blockedSysUid || running) {
+    btn.disabled = true;
+    btn.textContent = running ? "Sync Running..."
+      : blockedSysUid ? "Blocked (System UID)"
+      : !selectedPkgs.length ? "Select an App"
+      : (!dU ? "No Target User" : `Unlock User ${dU.id} First`);
+  } else if (selectedPkgs.length > 1) {
+    btn.disabled = false;
+    btn.textContent = `Copy User 0 → User ${dstUser} (${selectedPkgs.length} apps)`;
+  } else {
+    btn.disabled = false;
+    btn.textContent = `Copy User 0 → User ${dstUser}`;
+  }
+}
+
+async function startSync() {
+  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !/^[1-9][0-9]*$/.test(dstUser) || blockedSysUid) return;
+  const bakTarget = document.getElementById("optBakTarget").checked;
+  const isBatch = selectedPkgs.length > 1;
+  const body = isBatch
+    ? `User 0 stays untouched.\n\nPackages: ${selectedPkgs.length} selected apps\nTarget: User ${dstUser} (each app's existing data will be cleared and replaced${bakTarget ? " after creating its restore point" : ""}).`
+    : `User 0 stays untouched.\n\nPackage: ${selectedPkgs[0]}\nTarget: User ${dstUser} (existing data will be cleared and replaced${bakTarget ? " after creating a restore point" : ""}).`;
+
+  const ok = await showConfirmModal("Sync app data?", body, `Sync to User ${dstUser}`, false);
+  if (!ok) return;
+
+  const prep = await ksuExec(`sh ${sq(INSPECT)} prep_job`);
+  if (prep.errno !== 0) {
+    toast("Another sync job is already running");
+    await pollStatusOnce();
+    return;
+  }
+
+  const flags = [
+    bakTarget ? "1" : "0",
+    document.getElementById("optExt").checked ? "1" : "0",
+    document.getElementById("optFixXml").checked ? "1" : "0",
+    document.getElementById("optPerms").checked ? "1" : "0",
+    document.getElementById("optVolatile").checked ? "1" : "0",
+    document.getElementById("optStopSrc").checked ? "1" : "0"
+  ];
+
+  document.getElementById("logBox").textContent = "Launching sync...\n";
+  setRunState("RUNNING");
+  updateSyncBtn();
+
+  if (isBatch) {
+    logJs(`START_BATCH count=${selectedPkgs.length} dst=${dstUser}`);
+    const pkgArgs = selectedPkgs.map(sq).join(" ");
+    await ksuExec(`sh ${sq(SYNC_SH)} batch ${sq(dstUser)} ${flags.join(" ")} ${pkgArgs} >/dev/null 2>&1 &`);
+  } else {
+    logJs(`START_SYNC pkg=${selectedPkgs[0]} dst=${dstUser}`);
+    await ksuExec(`sh ${sq(SYNC_SH)} ${sq(selectedPkgs[0])} ${sq(dstUser)} ${flags.join(" ")} >/dev/null 2>&1 &`);
+  }
+
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollStatusOnce, 450);
+}
+
+async function startRestore(pkg, dst, ts) {
+  if (!validPkg(pkg) || !/^[1-9][0-9]*$/.test(dst) || !/^[0-9]{8}_[0-9]{6}$/.test(ts)) return;
+  if (runState === "RUNNING") {
+    toast("Wait for running job to finish");
+    return;
+  }
+  const dU = users.find(u => u.id === dst);
+  if (!dU || !dU.running) {
+    toast(`Unlock User ${dst} first before restoring`);
+    return;
+  }
+  const ok = await showConfirmModal(
+    "Restore pre-wipe backup?",
+    `Restore ${pkg} (${ts}) into User ${dst}?\n\nCurrent User ${dst} data for this app will be replaced.`,
+    "Restore",
+    false
+  );
+  if (!ok) return;
+
+  const prep = await ksuExec(`sh ${sq(INSPECT)} prep_job`);
+  if (prep.errno !== 0) {
+    toast("Another job is already running");
+    await pollStatusOnce();
+    return;
+  }
+
+  switchTab("sync");
+  document.getElementById("logBox").textContent = `Launching restore (${ts})...\n`;
+  setRunState("RUNNING");
+  updateSyncBtn();
+  logJs(`START_RESTORE pkg=${pkg} dst=${dst} ts=${ts}`);
+
+  await ksuExec(`sh ${sq(SYNC_SH)} restore ${sq(pkg)} ${sq(dst)} ${sq(ts)} >/dev/null 2>&1 &`);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollStatusOnce, 450);
+}
+
+let polling = false;
+async function pollStatusOnce() {
+  if (polling) return;
+  polling = true;
+  try { await pollStatus(); } finally { polling = false; }
+}
+
+async function pollStatus() {
+  let res;
+  try {
+    res = await ksuExec(`sh ${sq(INSPECT)} status`);
+  } catch(_) {
+    return;
+  }
+  if (res.errno !== 0) return;
+
+  const out = res.stdout || "";
+  const idx = out.indexOf("\n---LOG---\n");
+  const stLine = (idx >= 0 ? out.slice(0, idx) : out).trim();
+  const st = stLine.replace("STATUS=", "").trim();
+  if (idx >= 0) {
+    const box = document.getElementById("logBox");
+    box.textContent = out.slice(idx + 11);
+    box.scrollTop = box.scrollHeight;
+  }
+  if (st) setRunState(st);
+
+  if (st === "RUNNING") {
+    if (!pollTimer) pollTimer = setInterval(pollStatusOnce, 450);
+    updateSyncBtn();
+  } else if (st === "DONE" || st === "FAILED") {
+    const wasPolling = !!pollTimer;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    updateSyncBtn();
+    if (wasPolling) {
+      await loadBackups();
+      await loadLogs();
+      await loadApps();
+      toast(st === "DONE" ? "Completed cleanly" : "Failed — check Logs tab");
+    }
+  }
+}
+
+function setRunState(st) {
+  runState = st;
+  const lbl = document.getElementById("runStateLabel");
+  lbl.textContent = st === "IDLE" ? "Idle" : st === "RUNNING" ? "Running..." : st === "DONE" ? "Completed" : "Failed";
+  lbl.style.color = st === "DONE" ? "var(--m-ok-fg)" : st === "FAILED" ? "var(--m-err-fg)" : st === "RUNNING" ? "var(--m-primary)" : "var(--m-small-title)";
+  updateHeroCard();
+}
+
+async function loadBackups() {
+  const res = await ksuExec(`sh ${sq(INSPECT)} backups`);
+  if (res.errno !== 0) return;
+  const lines = res.stdout.trim().split("\n").filter(Boolean);
+  const el = document.getElementById("backupList");
+  const badge = document.getElementById("backupsBadge");
+  badge.textContent = String(lines.length);
+  badge.classList.toggle("show", lines.length > 0);
+
+  if (!lines.length) {
+    el.innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">No saved backups.</div></section>';
+    return;
+  }
+
+  el.innerHTML = "";
+  lines.forEach(l => {
+    const f = l.split("|");
+    const card = document.createElement("section");
+    card.className = "m-card";
+    const row = document.createElement("div");
+    row.className = "m-row";
+
+    if (f[0] === "SET") {
+      const [, pkg, dst, ts, parts, sz, dt, base] = f;
+      row.innerHTML = `
+        <div class="m-row-main">
+          <div class="m-row-title" style="overflow-wrap:anywhere;">${escapeHtml(pkg)} <span class="m-tag pri" style="margin-left:4px;">SET</span></div>
+          <div class="m-row-summary">User ${escapeHtml(dst)} &bull; ${escapeHtml(ts)} &bull; [${escapeHtml(parts)}] &bull; ${escapeHtml(sz)}</div>
+        </div>`;
+      const btns = document.createElement("div");
+      btns.style.cssText = "display:flex; gap:6px; flex-shrink:0;";
+      const rBtn = document.createElement("button");
+      rBtn.className = "m-btn pri-soft sm"; rBtn.textContent = "Restore";
+      rBtn.onclick = () => startRestore(pkg, dst, ts);
+      const dBtn = document.createElement("button");
+      dBtn.className = "m-btn err-soft sm"; dBtn.textContent = "Delete";
+      dBtn.onclick = async () => {
+        const ok = await showConfirmModal("Delete backup set?", `Permanently delete pre-wipe backup set for ${pkg} (${ts})?`, "Delete", true);
+        if (!ok) return;
+        await ksuExec(`sh ${sq(INSPECT)} delete_backup ${sq(base)}`);
+        loadBackups();
+      };
+      btns.appendChild(rBtn); btns.appendChild(dBtn);
+      row.appendChild(btns);
+    } else if (f[0] === "TAR") {
+      const [, name, sz, dt] = f;
+      row.innerHTML = `
+        <div class="m-row-main">
+          <div class="mono" style="color:var(--m-on-surface);font-weight:500;">${escapeHtml(name)}</div>
+          <div class="m-row-summary">${escapeHtml(sz)} &bull; ${escapeHtml(dt)}</div>
+        </div>`;
+      const btn = document.createElement("button");
+      btn.className = "m-btn err-soft sm"; btn.textContent = "Delete";
+      btn.onclick = async () => {
+        const ok = await showConfirmModal("Delete archive?", `Permanently delete ${name}?`, "Delete", true);
+        if (!ok) return;
+        await ksuExec(`sh ${sq(INSPECT)} delete_backup ${sq(name)}`);
+        loadBackups();
+      };
+      row.appendChild(btn);
+    }
+    card.appendChild(row);
+    el.appendChild(card);
+  });
+}
+
+async function loadLogs() {
+  const res = await ksuExec(`sh ${sq(INSPECT)} logs`);
+  if (res.errno !== 0) return;
+  const lines = res.stdout.trim().split("\n").filter(Boolean);
+  const el = document.getElementById("debugLogsList");
+  if (!lines.length) { el.innerHTML = '<div class="m-card-pad m-row-summary">No debug logs yet.</div>'; return; }
+  el.innerHTML = "";
+  lines.forEach(l => {
+    const [name, size, dt] = l.split("|");
+    if (!validLogName(name)) return;
+    const row = document.createElement("div");
+    row.className = "m-row tap";
+    row.innerHTML = `
+      <div class="m-row-main">
+        <div class="mono" style="color:var(--m-on-surface);font-weight:500;">${escapeHtml(name)}</div>
+        <div class="m-row-summary">${escapeHtml(size)} &bull; ${escapeHtml(dt)}</div>
+      </div>
+      <div class="m-row-end"><svg class="m-chev mx" viewBox="0 0 1330 1330"><path d="M786 306Q745 271 728 259Q711 247 698 247Q685 247 673.5 252Q662 257 654 267Q646 277 644 298.5Q642 320 642 373L642 456Q642 462 637.5 466Q633 470 627 470L295 470Q251 470 232 471.5Q213 473 199 480Q173 492 159 520Q152 533 150.5 552Q149 571 149 616L149 712Q149 757 150.5 776Q152 795 159 808Q173 836 199 848Q213 855 232 856.5Q251 858 295 858L627 858Q633 858 637.5 862Q642 866 642 872L642 955Q642 1008 644 1029.5Q646 1051 654 1061Q662 1071 673.5 1076Q685 1081 698 1081Q711 1081 728 1069Q745 1057 786 1022L1132 731L1146 719Q1160 707 1167.5 699Q1175 691 1178 683Q1184 664 1178 645Q1175 637 1167.5 629Q1160 621 1146 609L1132 597Z"/></svg></div>
+    `;
+    row.onclick = async () => {
+      const r = await ksuExec(`sh ${sq(INSPECT)} read_log ${sq(name)}`);
+      openLogModal(name, r.stdout);
+    };
+    el.appendChild(row);
+  });
+}
+
+async function clearAllLogs() {
+  const ok = await showConfirmModal(
+    "Clear all debug logs?",
+    "Delete all saved logs inside /data/adb/user_app_sync_logs?",
+    "Clear Logs",
+    true
+  );
+  if (!ok) return;
+  await ksuExec(`sh ${sq(INSPECT)} clear_logs`);
+  loadLogs();
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+initAll();
+</script>
+<script src="liquid.js"></script>
+</body>
+</html>
