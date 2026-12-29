@@ -1,6 +1,8 @@
 #!/system/bin/sh
 PID=$(cat /data/adb/user_app_sync_work/sync.lock/pid 2>/dev/null)
-if [ -n "$PID" ] && grep -q 'sync\.sh' "/proc/$PID/cmdline" 2>/dev/null; then
+if [ -n "$PID" ] && [ -d "/proc/$PID" ] \
+  && ! grep -q 'State:[[:space:]]*Z' "/proc/$PID/status" 2>/dev/null \
+  && tr '\0' ' ' 2>/dev/null < "/proc/$PID/cmdline" | grep -q 'sync\.sh'; then
   ui_print "- A sync job is running: update applies on next (soft) reboot."
 elif [ "$KSU_HAS_HOT_INSTALL" = "true" ]; then
   export MODULE_HOT_INSTALL_REQUEST=true

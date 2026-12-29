@@ -13,7 +13,7 @@ ok() { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1" >&2; }
 
 echo "=== 1. Shell syntax checks ==="
-for f in "$REPO_ROOT"/module/*.sh "$REPO_ROOT"/module/scripts/*.sh; do
+for f in "$REPO_ROOT"/module/*.sh "$REPO_ROOT"/module/scripts/*.sh "$REPO_ROOT"/scripts/*.sh; do
   if sh -n "$f"; then ok "sh -n ${f#$REPO_ROOT/}"; else bad "sh -n ${f#$REPO_ROOT/}"; fi
 done
 
@@ -487,13 +487,46 @@ liquid_js = open(sys.argv[2].replace("scripts/inspect.sh", "webroot/liquid.js"),
 assert 'documentElement.style.setProperty("--c"' not in liquid_js, "liquid.js must not set --c on documentElement"
 assert 'largeHeader.style.setProperty("--c"' in liquid_js and ".m-large-header" in liquid_js, "liquid.js must set --c on .m-large-header"
 assert 'id="optCache"' in html and 'getElementById("optCache").checked' in html, "WebUI missing optCache toggle or flag passing"
+assert "Sync only; copies internal &amp; external caches" in html, "optCache summary should note sync-only behavior"
 assert "Include app_webview &amp; no_backup" not in html, "stale optVolatile title remains"
 assert "Rewrite source paths in XML" not in html, "stale optFixXml title remains"
 assert "Backup_* temp dirs skipped" not in html, "stale optExt summary remains"
+assert "backup ${sq(srcUser)} ${incExt} ${incObb} ${incMedia} ${incVol} ${stopSrc} ${incApk} ${pkgArgs}" in html, "WebUI backup CLI arg order mismatch"
+
+# Version and metadata alignment across module.prop, update.json, CHANGELOG.md, sync.sh, index.html
+import json, os
+repo_root = os.path.dirname(sys.argv[1].replace("/scripts/sync.sh", ""))
+props = {}
+for line in open(os.path.join(repo_root, "module/module.prop"), encoding="utf-8"):
+    if "=" in line:
+        k, v = line.strip().split("=", 1)
+        props[k] = v
+ver = props["version"]
+vc = int(props["versionCode"])
+mod_id = props["id"]
+upd = json.load(open(os.path.join(repo_root, "update.json"), encoding="utf-8"))
+assert upd["version"] == ver, f"update.json version {upd['version']} != {ver}"
+assert int(upd["versionCode"]) == vc, f"update.json versionCode {upd['versionCode']} != {vc}"
+assert upd["zipUrl"].endswith(f"/releases/download/{ver}/{mod_id}-{ver}.zip"), f"update.json zipUrl mismatch: {upd['zipUrl']}"
+assert f"# User App Data Sync {ver}" in sync_sh, f"sync.sh header version != {ver}"
+assert f'modVersion = "{ver}"' in html, f"index.html modVersion fallback != {ver}"
+assert f"Source user stays strictly read-only · {ver}" in html, f"index.html heroSub fallback != {ver}"
+changelog = open(os.path.join(repo_root, "CHANGELOG.md"), encoding="utf-8").read()
+assert f"## [{ver}]" in changelog, f"CHANGELOG.md missing section for {ver}"
+
+# Lifecycle scripts and cleanup alignment
+customize_sh = open(os.path.join(repo_root, "module/customize.sh"), encoding="utf-8").read()
+hotinstall_sh = open(os.path.join(repo_root, "module/hotinstall.sh"), encoding="utf-8").read()
+assert "State:[[:space:]]*Z" in customize_sh and "tr '\\0' ' '" in customize_sh, "customize.sh lock check missing zombie/NUL guard"
+for sc in ("customize.sh", "hotinstall.sh", "uninstall.sh"):
+    assert sc in hotinstall_sh, f"hotinstall.sh missing chmod for {sc}"
+for pat in (".se_types.*", ".sql_rw.*", ".rw_hits.*", ".rw_dbs.*", ".sync_perms.*"):
+    assert pat in sync_sh, f"sync.sh cleanup() missing {pat}"
+assert ":unlabeled:" in inspect_sh, "inspect.sh missing :unlabeled: SELinux filter"
 print("CONTRACTS_OK")
 PYEOF
 then
-  ok "sync.sh CLI arg parsing (sync/batch+INC_CACHE/backup+INC_APK/restore), installd probe & WebUI contracts"
+  ok "sync.sh CLI arg parsing, installd probe, WebUI contracts, version metadata & lifecycle alignment"
 else
   bad "CLI arg parsing / WebUI contract test failed"
 fi

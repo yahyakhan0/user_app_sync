@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# User App Data Sync v1.1.7
+# User App Data Sync v1.2.2
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
@@ -180,7 +180,7 @@ restore_kept() {
 cleanup() {
   restore_kept
   [ "${IN_ITEM_SUBSHELL:-0}" = "1" ] && return 0
-  rm -rf "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts" "$WORK"/.abx.* "$WORK"/apk_stage.* "$WORK"/apk_inst.*
+  rm -rf "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts" "$WORK"/.abx.* "$WORK"/.se_types.* "$WORK"/.sql_rw.* "$WORK"/.rw_hits.* "$WORK"/.rw_dbs.* "$WORK"/.sync_perms.* "$WORK"/apk_stage.* "$WORK"/apk_inst.*
   [ "$(cat "$STATUS" 2>/dev/null)" = "RUNNING" ] && echo "FAILED" > "$STATUS"
   rm -rf "$LOCK"
 }
@@ -1583,7 +1583,7 @@ run_one_pkg() {
   TARGET_UID_NUM=$((DST * 100000 + APP_ID))
   TARGET_UID_NAME="u${DST}_a${APP_NUM}"
   SE_REF="${SRC_CE:-$DST_CE}"
-  SRC_SE_TYPE=$(ls -Zd "$SE_REF" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+  SRC_SE_TYPE=$(ls -Zd "$SE_REF" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0' | grep -v ':unlabeled:' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
   CALC_CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
 
   log "Verified $PKG | appId=$APP_ID | Target UID=$TARGET_UID_NAME ($TARGET_UID_NUM) | targetSdk=$TARGET_SDK | SELinux=$SE_MODE"

@@ -135,7 +135,7 @@ case "$CMD" in
     else
       APP_NUM=$((APP_ID - 10000))
       DST_UID_NUM=$((DST * 100000 + APP_ID))
-      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0' | grep -v ':unlabeled:' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
       CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
       TARGET_UID_STR="u${DST}_a${APP_NUM} ($DST_UID_NUM)"
     fi
@@ -234,7 +234,7 @@ case "$CMD" in
     else
       APP_NUM=$((APP_ID - 10000))
       DST_UID_NUM=$((DST * 100000 + APP_ID))
-      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0' | grep -v ':unlabeled:' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
       CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
       TARGET_UID_STR="u${DST}_a${APP_NUM} ($DST_UID_NUM)"
     fi

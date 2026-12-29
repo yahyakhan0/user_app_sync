@@ -34,7 +34,10 @@ case "$MODDIR" in
     ;;
 esac
 
-chmod 0755 "$MODDIR/hotinstall.sh" "$MODDIR/scripts/"*.sh 2>/dev/null
+chmod 0755 "$MODDIR/customize.sh" "$MODDIR/hotinstall.sh" "$MODDIR/uninstall.sh" "$MODDIR/scripts/"*.sh 2>/dev/null
+if [ -d "$MODDIR/bin" ]; then
+  chmod 0755 "$MODDIR/bin" "$MODDIR/bin/"* 2>/dev/null || true
+fi
 find "$MODDIR/webroot" -type d -exec chmod 0755 {} + 2>/dev/null
 find "$MODDIR/webroot" -type f -exec chmod 0644 {} + 2>/dev/null
 chmod 0755 "$MODDIR/scripts" 2>/dev/null

@@ -1,5 +1,12 @@
 # Changelog
 
+## [v1.2.2]
+- **Permissions, SELinux, and data fidelity**: Always enforce installd cache GID (`+10000`), mode `2771`, and SELinux context on existing `cache`/`code_cache`; preserve distinct per-file SELinux types remapped to the target user's MCS level; probe sibling and cross-user read-only media contexts before falling back to `restorecon`; capture custom runtime permissions (without `.permission.`).
+- **Copy fidelity & exclusions**: Always keep `app_webview`, `no_backup`, and `Backup_*` dirs; strip Chromium lock/socket files, GPU/shader caches, and (when FCM toggle is off) `com.google.android.gms.appid.xml` on target copy only. Added optional `Include app cache & code_cache` (`INC_CACHE`) toggle for sync/batch.
+- **Hardcoded path & SQLite rewriting**: Rewrite unescaped, JSON-escaped (`\/`), `file://`, `/mnt/user/<src>/emulated/<src>`, `/mnt/pass_through/<src>/emulated/<src>`, CE/DE/media/storage paths, and `/data/data/<pkg>` (when `src=0`) across text configs with binary-file skipping and mode/context preservation. Added safe WAL-checkpointed `TEXT`-column SQLite rewriting via `sqlite3` (never raw `sed`), expanded Android `sqlite3` lookup (PATH, module `bin/`, Termux, root bins), and generalized `/data/media/<src>` symlink repointing.
+- **WebUI performance & control alignment**: Cached app labels persistently across users, chunked `ksu.getPackagesInfo()` with frame yields, patched `#pkgList` rows in place, and scoped the `--c` scroll CSS variable to `.m-large-header`. Aligned `optCache`, `optVolatile`, `optFixXml`, and `optExt` labels/summaries with `sync.sh` behavior.
+- **Alignment & lifecycle hardening**: Updated fallback version strings (`index.html`, `sync.sh`), hardened lock checks in `customize.sh` (`NUL`-safe/non-zombie), extended `hotinstall.sh` permissions to all module `.sh` scripts and optional `bin/`, filtered `:unlabeled:` SELinux contexts in `inspect.sh`/`sync.sh`, cleaned up new temp file patterns in `sync.sh` `cleanup()`, and updated `update.json`, `README.md`, and `tests/test_safety.sh`.
+
 ## [v1.2.1]
 - Set module author to `yahyakhan0`.
 - Added `update.json` and `updateJson` entry in `module.prop` for Magisk, KernelSU, and APatch update checks.

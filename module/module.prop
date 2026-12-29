@@ -1,7 +1,7 @@
 id=user_app_sync
 name=User App Data Sync
-version=v1.2.1
-versionCode=121
+version=v1.2.2
+versionCode=122
 author=yahyakhan0
-description=Modular multi-user read-only sync/clone, standalone backup (APK+splits/CE/DE/data/OBB/media/perms/AppOps/ABX SSAID/SHA-256), cross-user restore, self-contained Miuix WebUI, and hot-install support.
+description=Modular multi-user read-only sync/clone (optional cache, path/SQLite rewriting, SELinux/perms/AppOps), standalone backup (APK+splits/CE/DE/data/OBB/media/ABX SSAID/SHA-256), cross-user restore, self-contained Miuix WebUI, and hot-install support.
 updateJson=https://raw.githubusercontent.com/yahyakhan0/user_app_sync/main/update.json
