@@ -480,6 +480,9 @@ assert "initPkgListEvents()" in html, "missing delegated #pkgList handlers"
 assert "debouncedRenderApps()" in html, "missing debounced search"
 assert "startRestore(pkg, dst, ts, base)" in html, "startRestore missing base arg"
 assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
+assert "LABEL_CACHE_KEY" in html and "appLabelCache" in html, "missing persistent appLabelCache"
+assert "updateRowLabelUI(" in html and "resolveMissingLabels(" in html, "missing in-place label updater"
+assert "yieldFrame()" in html, "missing yieldFrame helper"
 print("CONTRACTS_OK")
 PYEOF
 then

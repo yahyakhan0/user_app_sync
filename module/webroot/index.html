@@ -342,10 +342,56 @@ function lsGetJson(key, fallback) {
 function lsSetJson(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
 }
+const LABEL_CACHE_KEY = "uas_app_labels";
+const appLabelCache = lsGetJson(LABEL_CACHE_KEY, {}) || {};
+let labelCacheDirty = false;
+function persistLabelCache() {
+  if (!labelCacheDirty) return;
+  labelCacheDirty = false;
+  lsSetJson(LABEL_CACHE_KEY, appLabelCache);
+}
+function seedLabelsFromApps(list) {
+  if (!Array.isArray(list)) return;
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (!a || !a.pkg) continue;
+    if (a.label) {
+      if (appLabelCache[a.pkg] !== a.label) {
+        appLabelCache[a.pkg] = a.label;
+        labelCacheDirty = true;
+      }
+    } else if (appLabelCache[a.pkg]) {
+      a.label = appLabelCache[a.pkg];
+    }
+  }
+  persistLabelCache();
+}
+function yieldFrame() {
+  return new Promise(resolve => {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    } else {
+      setTimeout(resolve, 16);
+    }
+  });
+}
 function appsCacheKey(src, dst, sys) { return `uas_cache_apps_${src || ""}_${dst || ""}_${sys}`; }
-function setRefreshing(id, on) {
+function setRefreshing(id, on, text) {
   const el = document.getElementById(id);
-  if (el) el.classList.toggle("show", !!on);
+  if (!el) return;
+  el.classList.toggle("show", !!on);
+  if (typeof text === "string" && on) {
+    const spin = el.querySelector(".m-spin");
+    if (spin) {
+      if (el.lastChild && el.lastChild.nodeType === 3) {
+        el.lastChild.nodeValue = text;
+      } else {
+        el.appendChild(document.createTextNode(text));
+      }
+    } else {
+      el.textContent = text;
+    }
+  }
 }
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
@@ -724,6 +770,7 @@ function hydrateCachedUI() {
   const sys = document.getElementById("incSys").checked ? "1" : "0";
   const cApps = srcUser ? lsGetJson(appsCacheKey(srcUser, dstUser, sys), null) : null;
   if (Array.isArray(cApps) && cApps.length) {
+    seedLabelsFromApps(cApps);
     setApps(cApps);
     const srcCount = apps.filter(a => a.inSrc).length;
     const b = document.getElementById("appsBadge");
@@ -945,10 +992,106 @@ function updatePickedAppSummary() {
   }
 }
 
+function updateRowLabelUI(rowEl, app) {
+  if (!rowEl || !app || !app.label) return;
+  const mainEl = rowEl.querySelector(".m-row-main");
+  if (mainEl) {
+    let titleEl = mainEl.querySelector(".m-row-title");
+    if (!titleEl) {
+      titleEl = document.createElement("div");
+      titleEl.className = "m-row-title";
+      titleEl.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+      mainEl.prepend(titleEl);
+    }
+    titleEl.textContent = app.label;
+    if (!mainEl.querySelector(".m-pkg-ellipsis")) {
+      const sub = document.createElement("div");
+      sub.className = "m-pkg-ellipsis";
+      sub.textContent = app.pkg;
+      mainEl.appendChild(sub);
+    }
+  }
+  const fb = rowEl.querySelector(".m-app-fallback");
+  if (fb) fb.textContent = (app.label.trim()[0] || "?").toUpperCase();
+}
+
+async function resolveMissingLabels(seq, cacheKey, needLabels) {
+  const LABEL_CHUNK = 10;
+  try {
+    if (!window.ksu || typeof ksu.getPackagesInfo !== "function" || !needLabels.length) return;
+    const listEl = document.getElementById("pkgList");
+    const rowMap = new Map();
+    if (listEl) {
+      listEl.querySelectorAll(".m-row[data-pkg]").forEach(el => {
+        rowMap.set(el.getAttribute("data-pkg"), el);
+      });
+    }
+    const selSet = new Set(selectedPkgs);
+    let done = 0;
+    let chunksSinceSave = 0;
+    let anyChanged = false;
+    setRefreshing("appsRefreshInd", true, `Labels 0/${needLabels.length}`);
+
+    for (let i = 0; i < needLabels.length; i += LABEL_CHUNK) {
+      await yieldFrame();
+      if (seq !== appsSeq) {
+        persistLabelCache();
+        return;
+      }
+      const slice = needLabels.slice(i, i + LABEL_CHUNK);
+      const chunk = slice.map(a => a.pkg);
+      let infoArr = [];
+      try {
+        infoArr = JSON.parse(ksu.getPackagesInfo(JSON.stringify(chunk)) || "[]");
+      } catch (_) {}
+      let selTouched = false;
+      for (let j = 0; j < infoArr.length; j++) {
+        const item = infoArr[j];
+        if (!item || !item.packageName || !item.appLabel) continue;
+        const pkg = item.packageName;
+        const label = item.appLabel;
+        if (appLabelCache[pkg] !== label) {
+          appLabelCache[pkg] = label;
+          labelCacheDirty = true;
+        }
+        const app = appsByPkg.get(pkg);
+        if (app && app.label !== label) {
+          app.label = label;
+          anyChanged = true;
+          if (selSet.has(pkg)) selTouched = true;
+          let rowEl = rowMap.get(pkg);
+          if ((!rowEl || !rowEl.isConnected) && listEl) {
+            const esc = window.CSS && CSS.escape ? CSS.escape(pkg) : pkg;
+            rowEl = listEl.querySelector(`.m-row[data-pkg="${esc}"]`);
+            if (rowEl) rowMap.set(pkg, rowEl);
+          }
+          if (rowEl) updateRowLabelUI(rowEl, app);
+        }
+      }
+      done += slice.length;
+      chunksSinceSave++;
+      if (selTouched) updatePickedAppSummary();
+      if (done < needLabels.length) {
+        setRefreshing("appsRefreshInd", true, `Labels ${done}/${needLabels.length}`);
+      }
+      if (chunksSinceSave >= 3) {
+        chunksSinceSave = 0;
+        persistLabelCache();
+      }
+    }
+    persistLabelCache();
+    if (anyChanged && seq === appsSeq) {
+      lsSetJson(cacheKey, apps);
+    }
+  } finally {
+    if (seq === appsSeq) setRefreshing("appsRefreshInd", false, "Updating");
+  }
+}
+
 let appsSeq = 0;
 async function loadApps() {
   const seq = ++appsSeq;
-  if (!srcUser) { setApps([]); setRefreshing("appsRefreshInd", false); updateChipLabels(); renderApps(); return; }
+  if (!srcUser) { setApps([]); setRefreshing("appsRefreshInd", false, "Updating"); updateChipLabels(); renderApps(); return; }
   const askedSrc = srcUser, askedDst = dstUser;
   const sys = document.getElementById("incSys").checked ? "1" : "0";
   const cacheKey = appsCacheKey(askedSrc, askedDst, sys);
@@ -957,6 +1100,7 @@ async function loadApps() {
   apps.forEach(a => { if (a.label) prevLabelMap[a.pkg] = a.label; });
 
   if (!apps.length && Array.isArray(cached) && cached.length) {
+    seedLabelsFromApps(cached);
     setApps(cached);
     updateChipLabels();
     renderApps();
@@ -964,8 +1108,9 @@ async function loadApps() {
   if (!apps.length) {
     document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary"><span class="m-spin sm"></span>Loading packages...</div></section>';
   }
-  setRefreshing("appsRefreshInd", true);
+  setRefreshing("appsRefreshInd", true, "Updating");
 
+  let resolvingLabels = false;
   try {
     const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(askedSrc)} ${sq(askedDst || "-")} ${sq(sys)}`);
     if (seq !== appsSeq) return;
@@ -980,7 +1125,7 @@ async function loadApps() {
 
     const freshApps = res.stdout.trim().split("\n").filter(Boolean).map(line => {
       const [pkg, inSrc, inDst] = line.split("|");
-      return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: prevLabelMap[pkg] || "" };
+      return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: prevLabelMap[pkg] || appLabelCache[pkg] || "" };
     }).filter(a => validPkg(a.pkg));
     setApps(freshApps);
 
@@ -994,34 +1139,15 @@ async function loadApps() {
     updateChipLabels();
     updatePickedAppSummary();
     renderApps();
-
-    // Resolve any missing app labels asynchronously without blocking initial render.
-    const needLabels = apps.filter(a => !a.label);
-    try {
-      if (window.ksu && typeof ksu.getPackagesInfo === "function" && needLabels.length) {
-        const map = {};
-        for (let i = 0; i < needLabels.length; i += 20) {
-          await new Promise(r => setTimeout(r, 0));
-          if (seq !== appsSeq) return;
-          const chunk = needLabels.slice(i, i + 20).map(a => a.pkg);
-          const infoArr = JSON.parse(ksu.getPackagesInfo(JSON.stringify(chunk)) || "[]");
-          infoArr.forEach(item => {
-            if (item && item.packageName && item.appLabel) map[item.packageName] = item.appLabel;
-          });
-        }
-        let changed = false;
-        apps.forEach(a => {
-          if (!a.label && map[a.pkg]) { a.label = map[a.pkg]; changed = true; }
-        });
-        if (changed && seq === appsSeq) {
-          updatePickedAppSummary();
-          renderApps();
-        }
-      }
-    } catch(_) {}
-
-    if (seq !== appsSeq) return;
     lsSetJson(cacheKey, apps);
+
+    // Resolve missing app labels in small yielded chunks, updating #pkgList rows in place
+    // and without blocking selection inspection or scrolling.
+    const needLabels = apps.filter(a => !a.label);
+    if (window.ksu && typeof ksu.getPackagesInfo === "function" && needLabels.length) {
+      resolvingLabels = true;
+      resolveMissingLabels(seq, cacheKey, needLabels);
+    }
 
     if (selectedPkgs.length) {
       await inspectSelection(true);
@@ -1030,7 +1156,7 @@ async function loadApps() {
       updateSyncBtn();
     }
   } finally {
-    if (seq === appsSeq) setRefreshing("appsRefreshInd", false);
+    if (seq === appsSeq && !resolvingLabels) setRefreshing("appsRefreshInd", false, "Updating");
   }
 }
 
@@ -1641,6 +1767,7 @@ async function inspectBatchApps(force) {
           : ""
     );
     updateSyncBtn();
+    if (metaDone < needMeta.length) await yieldFrame();
   }
   if (needMeta.length) refreshVisibleRowsUI();
   inspecting = false;
@@ -1681,6 +1808,7 @@ async function inspectBatchApps(force) {
       askedDst,
       szDone < needSizes.length ? `Measuring storage sizes (${szDone} / ${needSizes.length} apps)…` : ""
     );
+    if (szDone < needSizes.length) await yieldFrame();
   }
 }
 
