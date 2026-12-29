@@ -51,7 +51,7 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.4</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.5</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
@@ -300,7 +300,7 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.4", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.5", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
 
@@ -904,7 +904,7 @@ function updateAppsHeader(filteredCount) {
       <button class="m-btn pri-soft sm" onclick="finishMultiSelect()">Done</button>
     `;
   } else {
-    const name = appFilter === "u0" ? "User 0 apps" : appFilter === "dst" ? `User ${dstUser} apps` : `Not in User ${dstUser}`;
+    const name = appFilter === "src" ? `User ${srcUser || "?"} apps` : appFilter === "dst" ? `User ${dstUser || "?"} apps` : `Not in User ${dstUser || "?"}`;
     titleEl.textContent = `${name} (${count})`;
     actEl.innerHTML = `<button class="m-btn sec sm" onclick="toggleMultiMode(true)">Select</button>`;
   }
@@ -1139,9 +1139,9 @@ async function inspectSingleApp(pkg) {
   document.getElementById("appWarnSlot").innerHTML = "";
   updateSyncBtn();
 
-  const askedUser = dstUser;
-  const res = await ksuExec(`sh ${sq(INSPECT)} app_info ${sq(pkg)} ${sq(dstUser)}`);
-  if (selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedUser !== dstUser) return;
+  const askedSrc = srcUser, askedUser = dstUser;
+  const res = await ksuExec(`sh ${sq(INSPECT)} app_info ${sq(pkg)} ${sq(srcUser)} ${sq(dstUser)}`);
+  if (selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedSrc !== srcUser || askedUser !== dstUser) return;
   if (res.errno !== 0) {
     document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Inspection failed.</div>';
     return;
@@ -1219,12 +1219,13 @@ async function inspectBatchApps() {
   document.getElementById("appWarnSlot").innerHTML = "";
   updateSyncBtn();
 
+  const askedSrc = srcUser, askedDst = dstUser;
   const items = [];
   for (let i = 0; i < pkgsSnapshot.length; i += 60) {
     const chunk = pkgsSnapshot.slice(i, i + 60);
     const args = chunk.map(sq).join(" ");
-    const res = await ksuExec(`sh ${sq(INSPECT)} batch_info ${sq(dstUser)} ${args}`);
-    if (selectedPkgs.join(",") !== pkgsSnapshot.join(",")) return;
+    const res = await ksuExec(`sh ${sq(INSPECT)} batch_info ${sq(askedSrc)} ${sq(askedDst)} ${args}`);
+    if (selectedPkgs.join(",") !== pkgsSnapshot.join(",") || askedSrc !== srcUser || askedDst !== dstUser) return;
     if (res.errno !== 0) {
       slot.innerHTML = '<div class="m-row-summary">Batch inspection failed.</div>';
       return;
@@ -1584,21 +1585,24 @@ async function loadBackups() {
     row.className = "m-row";
 
     if (f[0] === "SET") {
-      const [, pkg, dst, ts, parts, sz, dt, base] = f;
+      const [, pkg, dst, ts, parts, sz, dt, base, kind] = f;
+      const isBackup = kind === "backup";
+      const tagText = isBackup ? "BACKUP" : "PREWIPE";
+      const tagClass = isBackup ? "m-tag ok" : "m-tag pri";
       row.innerHTML = `
         <div class="m-row-main">
-          <div class="m-row-title" style="overflow-wrap:anywhere;">${escapeHtml(pkg)} <span class="m-tag pri" style="margin-left:4px;">SET</span></div>
+          <div class="m-row-title" style="overflow-wrap:anywhere;">${escapeHtml(pkg)} <span class="${tagClass}" style="margin-left:4px;">${tagText}</span></div>
           <div class="m-row-summary">User ${escapeHtml(dst)} &bull; ${escapeHtml(ts)} &bull; [${escapeHtml(parts)}] &bull; ${escapeHtml(sz)}</div>
         </div>`;
       const btns = document.createElement("div");
       btns.style.cssText = "display:flex; gap:6px; flex-shrink:0;";
       const rBtn = document.createElement("button");
       rBtn.className = "m-btn pri-soft sm"; rBtn.textContent = "Restore";
-      rBtn.onclick = () => startRestore(pkg, dst, ts);
+      rBtn.onclick = () => startRestore(pkg, dst, ts, base);
       const dBtn = document.createElement("button");
       dBtn.className = "m-btn err-soft sm"; dBtn.textContent = "Delete";
       dBtn.onclick = async () => {
-        const ok = await showConfirmModal("Delete backup set?", `Permanently delete pre-wipe backup set for ${pkg} (${ts})?`, "Delete", true);
+        const ok = await showConfirmModal(`Delete ${isBackup ? "backup" : "restore point"}?`, `Permanently delete ${isBackup ? "backup" : "pre-wipe backup"} set for ${pkg} (User ${dst}, ${ts})?`, "Delete", true);
         if (!ok) return;
         await ksuExec(`sh ${sq(INSPECT)} delete_backup ${sq(base)}`);
         loadBackups();

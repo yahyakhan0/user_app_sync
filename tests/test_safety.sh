@@ -195,5 +195,44 @@ else
   bad "node --check module/webroot/liquid.js"
 fi
 
+echo "=== 5. Test CLI arg parsing and WebUI call contracts ==="
+if python3 - "$SYNC_SH" "$REPO_ROOT/module/webroot/index.html" <<'PYEOF'
+import re, subprocess, sys
+
+sync_sh = open(sys.argv[1], encoding="utf-8").read()
+html = open(sys.argv[2], encoding="utf-8").read()
+
+# Extract just the mode/argument parsing block (up to TS=$(date ...))
+m = re.search(r'(MODE=sync.*?esac)', sync_sh, flags=re.S)
+assert m, "Could not find mode parser block in sync.sh"
+parser = m.group(1)
+
+def run_parse(args):
+    script = parser + '\nprintf "MODE=%s SRC=%s DST=%s PKG=%s BT=%s EXT=%s XML=%s PERM=%s VOL=%s STOP=%s OBB=%s MED=%s TS=%s BASE=%s ARGS=%s\\n" "$MODE" "$SRC" "$DST" "$PKG" "$BACKUP_TARGET" "$INC_EXT" "$FIX_XML" "$COPY_PERMS" "$INC_VOLATILE" "$STOP_SRC" "$INC_OBB" "$INC_MEDIA" "$RESTORE_TS" "$BACKUP_BASE" "$*"'
+    out = subprocess.check_output(["sh", "-c", script, "sync.sh"] + args, text=True).strip()
+    return out
+
+assert run_parse(["sync", "0", "11", "com.a.b", "1", "0", "1", "1", "0", "1", "0", "1"]) == \
+    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1", "sync parse mismatch"
+assert run_parse(["batch", "10", "11", "1", "1", "1", "0", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
+    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=com.a.b com.c.d", "batch parse mismatch"
+assert run_parse(["backup", "11", "1", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
+    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=com.a.b com.c.d", "backup parse mismatch"
+assert run_parse(["restore", "com.a.b", "11", "20261229_120000", "com.a.b_u10_backup_20261229_120000.set"]) == \
+    "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
+
+# WebUI inspect.sh callers must pass srcUser
+assert "app_info ${sq(pkg)} ${sq(srcUser)} ${sq(dstUser)}" in html, "app_info missing srcUser"
+assert "batch_info ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_info missing srcUser"
+assert "startRestore(pkg, dst, ts, base)" in html, "startRestore missing base arg"
+assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
+print("CONTRACTS_OK")
+PYEOF
+then
+  ok "sync.sh CLI arg parsing (sync/batch/backup/restore) & WebUI contracts"
+else
+  bad "CLI arg parsing / WebUI contract test failed"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

@@ -1,13 +1,16 @@
 #!/system/bin/sh
-# User App Data Sync v1.1.3
+# User App Data Sync v1.1.5
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
 MODE=sync
 RESTORE_TS=""
+BACKUP_BASE=""
 PKG=""
 SRC=""
 DST=""
+INC_OBB=1
+INC_MEDIA=1
 
 case "${1:-}" in
   restore)
@@ -16,7 +19,20 @@ case "${1:-}" in
     PKG="${1:-}"
     DST="${2:-}"
     RESTORE_TS="${3:-}"
-    BACKUP_TARGET=0; INC_EXT=1; FIX_XML=0; COPY_PERMS=0; INC_VOLATILE=1; STOP_SRC=0
+    BACKUP_BASE="${4:-}"
+    BACKUP_TARGET=0; INC_EXT=1; INC_OBB=1; INC_MEDIA=1; FIX_XML=1; COPY_PERMS=0; INC_VOLATILE=1; STOP_SRC=0
+    ;;
+  backup)
+    MODE=backup
+    shift
+    SRC="${1:-}"
+    INC_EXT="${2:-1}"
+    INC_OBB="${3:-1}"
+    INC_MEDIA="${4:-1}"
+    INC_VOLATILE="${5:-0}"
+    STOP_SRC="${6:-0}"
+    BACKUP_TARGET=0; FIX_XML=0; COPY_PERMS=0
+    shift 6 2>/dev/null || shift $#
     ;;
   batch)
     MODE=batch
@@ -29,7 +45,9 @@ case "${1:-}" in
     COPY_PERMS="${6:-1}"
     INC_VOLATILE="${7:-0}"
     STOP_SRC="${8:-0}"
-    shift 8 2>/dev/null || shift $#
+    INC_OBB="${9:-1}"
+    INC_MEDIA="${10:-1}"
+    shift 10 2>/dev/null || shift $#
     ;;
   sync)
     MODE=sync
@@ -43,9 +61,11 @@ case "${1:-}" in
     COPY_PERMS="${7:-1}"
     INC_VOLATILE="${8:-0}"
     STOP_SRC="${9:-0}"
+    INC_OBB="${10:-1}"
+    INC_MEDIA="${11:-1}"
     ;;
   *)
-    echo "ERROR: Invalid mode '${1:-}'. Use: sync|batch|restore." >&2
+    echo "ERROR: Invalid mode '${1:-}'. Use: sync|batch|backup|restore." >&2
     exit 1
     ;;
 esac
