@@ -262,11 +262,12 @@ else
 fi
 
 echo "=== 5. Test CLI arg parsing and WebUI call contracts ==="
-if python3 - "$SYNC_SH" "$REPO_ROOT/module/webroot/index.html" <<'PYEOF'
+if python3 - "$SYNC_SH" "$INSPECT_SH" "$REPO_ROOT/module/webroot/index.html" <<'PYEOF'
 import re, subprocess, sys
 
 sync_sh = open(sys.argv[1], encoding="utf-8").read()
-html = open(sys.argv[2], encoding="utf-8").read()
+inspect_sh = open(sys.argv[2], encoding="utf-8").read()
+html = open(sys.argv[3], encoding="utf-8").read()
 
 # Extract just the mode/argument parsing block (up to top-level esac)
 m = re.search(r'(MODE=sync.*?^esac)', sync_sh, flags=re.S | re.M)
@@ -290,9 +291,15 @@ assert 'abx2xml -i' not in sync_sh, "abx2xml must never use -i (read-only)"
 assert run_parse(["restore", "com.a.b", "11", "20261229_120000", "com.a.b_u10_backup_20261229_120000.set"]) == \
     "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 APK=0 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
 
-# WebUI inspect.sh callers must pass srcUser
-assert "app_info ${sq(pkg)} ${sq(srcUser)} ${sq(dstUser)}" in html, "app_info missing srcUser"
-assert "batch_info ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_info missing srcUser"
+# inspect.sh must expose fast two-phase subcommands and retain legacy ones
+for sub in ("app_info)", "batch_info)", "app_meta)", "app_sizes)", "batch_meta)", "batch_sizes)"):
+    assert sub in inspect_sh, f"inspect.sh missing {sub}"
+
+# WebUI inspect.sh callers must pass srcUser and use two-phase inspection
+assert "app_meta ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}" in html, "app_meta missing srcUser"
+assert "app_sizes ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}" in html, "app_sizes missing srcUser"
+assert "batch_meta ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_meta missing srcUser"
+assert "batch_sizes ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_sizes missing srcUser"
 assert "startRestore(pkg, dst, ts, base)" in html, "startRestore missing base arg"
 assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 print("CONTRACTS_OK")

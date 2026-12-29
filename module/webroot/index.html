@@ -21,10 +21,15 @@
 })();
 </script>
 <style>
-#busyPill{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:999;display:none;align-items:center;gap:8px;padding:8px 14px;border-radius:99px;white-space:nowrap;font-size:13px;pointer-events:none;background:var(--m-primary-container);color:var(--m-on-primary-container)}
+#busyPill{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:999;display:none;align-items:center;gap:8px;padding:8px 14px;border-radius:99px;white-space:nowrap;font-size:13px;pointer-events:none;background:var(--m-primary-container);color:var(--m-on-primary-container);box-shadow:0 4px 16px rgba(0,0,0,.2)}
 #busyPill.show{display:flex}
-#busyPill i{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:busy .8s linear infinite}
+#busyPill i,.m-spin{display:inline-block;width:14px;height:14px;flex-shrink:0;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:busy .75s linear infinite}
+.m-spin.sm{width:12px;height:12px;border-width:1.8px;vertical-align:-2px;margin-right:5px}
+.m-loader-row{display:flex;align-items:center;gap:8px;padding:8px 12px;margin-top:10px;border-radius:12px;background:var(--m-card-high);color:var(--m-on-surface-2);font-size:12.5px}
+.m-loader-row .m-spin{color:var(--m-primary)}
+.m-skel{display:inline-block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--m-card-high) 25%,var(--m-divider) 50%,var(--m-card-high) 75%);background-size:200% 100%;animation:mSkel 1.2s ease-in-out infinite;vertical-align:middle}
 @keyframes busy{to{transform:rotate(360deg)}}
+@keyframes mSkel{0%{background-position:200% 0}100%{background-position:-200% 0}}
 </style>
 </head>
 <body>
@@ -51,7 +56,7 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.7</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.8</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
@@ -307,7 +312,19 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.7", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.8", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, inspecting = false, inspectSeq = 0, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+const INSPECT_CACHE_TTL_MS = 60000;
+const inspectMetaCache = new Map();
+const inspectSizeCache = new Map();
+function inspectCacheKey(src, dst, pkg) { return `${src}:${dst}:${pkg}`; }
+function getCached(map, key) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > INSPECT_CACHE_TTL_MS) { map.delete(key); return null; }
+  return entry.data;
+}
+function setCached(map, key, data) { map.set(key, { ts: Date.now(), data }); }
+function invalidateInspectCache() { inspectMetaCache.clear(); inspectSizeCache.clear(); lastInspectedKey = ""; }
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
 
@@ -430,7 +447,7 @@ function switchTab(name) {
   document.getElementById("largeTitle").textContent = TAB_TITLES[name] || "App Data Sync";
   document.getElementById("topbarTitle").textContent = TAB_TITLES[name] || "App Data Sync";
   window.scrollTo({ top: 0, behavior: "auto" });
-  if (name === "sync") syncSelectionView();
+  if (name === "sync") requestAnimationFrame(() => syncSelectionView());
 }
 
 function sq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
@@ -438,7 +455,18 @@ function validPkg(p) { return /^[A-Za-z0-9._]+$/.test(p) && p.includes(".") && !
 function validLogName(n) { return /^[A-Za-z0-9._-]+\.log$/.test(n); }
 function isSelected(pkg) { return selectedPkgs.indexOf(pkg) !== -1; }
 
-const BUSY_TEXT = { users: "Reading Android users", packages: "Listing apps", app_info: "Measuring app data", batch_info: "Measuring selected apps", backups: "Loading restore points", logs: "Loading logs" };
+const BUSY_TEXT = {
+  users: "Reading Android users",
+  packages: "Listing apps",
+  app_info: "Inspecting app",
+  app_meta: "Checking app UID & keystore",
+  app_sizes: "Measuring app sizes",
+  batch_info: "Inspecting selected apps",
+  batch_meta: "Checking selected apps",
+  batch_sizes: "Measuring selected app sizes",
+  backups: "Loading restore points",
+  logs: "Loading logs"
+};
 const busyJobs = new Map();
 function renderBusy() {
   let el = document.getElementById("busyPill");
@@ -451,7 +479,10 @@ function renderBusy() {
   }
   const list = [...busyJobs.values()];
   el.classList.toggle("show", list.length > 0);
-  if (list.length) el.lastChild.textContent = list[list.length - 1] + "…";
+  if (list.length) {
+    const extra = list.length > 1 ? ` (+${list.length - 1})` : "";
+    el.lastChild.textContent = list[list.length - 1] + "…" + extra;
+  }
 }
 
 // spawn() is asynchronous; exec() blocks the whole WebView until the command ends.
@@ -664,6 +695,7 @@ async function loadVersion() {
 }
 
 async function initAll() {
+  invalidateInspectCache();
   try {
     await Promise.all([loadVersion(), loadUsers()]);
     await Promise.all([loadApps(), loadBackups(), loadLogs(), pollStatusOnce()]);
@@ -1094,6 +1126,8 @@ function syncSelectionView() {
   if (!selectedPkgs.length) {
     document.getElementById("infoCard").style.display = "none";
     blockedSysUid = false;
+    inspecting = false;
+    inspectSeq++;
     batchInspect = [];
     lastInspectedKey = "";
     updateSyncBtn();
@@ -1109,6 +1143,8 @@ async function inspectSelection(force) {
   if (!selectedPkgs.length || !srcUser || !dstUser) {
     document.getElementById("infoCard").style.display = "none";
     blockedSysUid = false;
+    inspecting = false;
+    inspectSeq++;
     batchInspect = [];
     lastInspectedKey = "";
     updateSyncBtn();
@@ -1119,16 +1155,99 @@ async function inspectSelection(force) {
   lastInspectedKey = key;
 
   if (selectedPkgs.length === 1) {
-    await inspectSingleApp(selectedPkgs[0]);
+    await inspectSingleApp(selectedPkgs[0], force);
   } else {
-    await inspectBatchApps();
+    await inspectBatchApps(force);
   }
 }
 
-async function inspectSingleApp(pkg) {
+function renderSingleMeta(pkg, meta, dst) {
+  const pill = document.getElementById("selDstPill");
+  if (meta.IN_DST === "1") {
+    pill.textContent = `IN USER ${dst}`;
+    pill.className = "m-tag pri";
+  } else {
+    pill.textContent = "INSTALL-EXISTING";
+    pill.className = "m-tag";
+  }
+  let warns = "";
+  const appIdNum = Number(meta.APP_ID);
+  if (!appIdNum || appIdNum < 10000) {
+    blockedSysUid = true;
+    warns += `<div class="m-notice err">System UID (&lt;10000) — syncing blocked to prevent system state corruption.</div>`;
+  } else {
+    blockedSysUid = false;
+  }
+  if (meta.KEYSTORE_WARN === "1") {
+    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected — saved logins may require signing in again on User ${escapeHtml(dst)}.</div>`;
+  }
+  document.getElementById("appWarnSlot").innerHTML = warns;
+}
+
+function renderSingleGrid(meta, sizes, src, dst) {
+  const szHtml = (s) => s
+    ? escapeHtml(s)
+    : '<span class="m-spin sm"></span><span style="color:var(--m-summary);">Measuring…</span>';
+  const srcSz = sizes
+    ? `${escapeHtml(sizes.SRC_CE_SZ || "0")} / ${escapeHtml(sizes.SRC_DE_SZ || "0")} / ${escapeHtml(sizes.SRC_EXT_SZ || "0")} / ${escapeHtml(sizes.SRC_OBB_SZ || "0")} / ${escapeHtml(sizes.SRC_MEDIA_SZ || "0")}`
+    : szHtml("");
+  const dstSz = sizes
+    ? `${escapeHtml(sizes.DST_CE_SZ || "0")} / ${escapeHtml(sizes.DST_DE_SZ || "0")} / ${escapeHtml(sizes.DST_EXT_SZ || "0")} / ${escapeHtml(sizes.DST_OBB_SZ || "0")} / ${escapeHtml(sizes.DST_MEDIA_SZ || "0")}`
+    : szHtml("");
+  const uidVal = meta ? escapeHtml(meta.TARGET_UID || "-") : '<span class="m-skel" style="width:92px;"></span>';
+  const appIdVal = meta ? escapeHtml(meta.APP_ID || "-") : '<span class="m-skel" style="width:54px;"></span>';
+  const ctxVal = meta ? escapeHtml(meta.TARGET_CTX || "-") : '<span class="m-skel" style="width:210px;"></span>';
+  const loaderRow = !meta
+    ? `<div class="m-loader-row" style="grid-column:1/-1;"><span class="m-spin"></span><span>Checking UID, SELinux &amp; keystore flags…</span></div>`
+    : (!sizes
+      ? `<div class="m-loader-row" style="grid-column:1/-1;"><span class="m-spin"></span><span>Measuring storage sizes (CE / DE / Data / OBB / Media)…</span></div>`
+      : "");
+
+  document.getElementById("appDetailsGrid").innerHTML = `
+    <div>
+      <div class="m-kv-lbl">Target UID</div>
+      <div class="m-kv-val">${uidVal}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">appId</div>
+      <div class="m-kv-val">${appIdVal}</div>
+    </div>
+    <div style="grid-column:1/-1;">
+      <div class="m-kv-lbl">SELinux Context</div>
+      <div class="m-kv-val mono">${ctxVal}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">Source User ${escapeHtml(src)} (CE / DE / Data / OBB / Media)</div>
+      <div class="m-kv-val">${srcSz}</div>
+    </div>
+    <div>
+      <div class="m-kv-lbl">Target User ${escapeHtml(dst)} (CE / DE / Data / OBB / Media)</div>
+      <div class="m-kv-val">${dstSz}</div>
+    </div>
+    ${loaderRow}
+  `;
+}
+
+function parseKv(text) {
+  const kv = {};
+  (text || "").trim().split("\n").forEach(l => {
+    const i = l.indexOf("=");
+    if (i > 0) kv[l.slice(0, i)] = l.slice(i + 1);
+  });
+  return kv;
+}
+
+async function inspectSingleApp(pkg, force) {
   if (!validPkg(pkg)) return;
+  const seq = ++inspectSeq;
+  const askedSrc = srcUser, askedDst = dstUser;
+  const cKey = inspectCacheKey(askedSrc, askedDst, pkg);
+  const cachedMeta = force ? null : getCached(inspectMetaCache, cKey);
+  const cachedSizes = force ? null : getCached(inspectSizeCache, cKey);
+
   blockedSysUid = false;
   batchInspect = [];
+  inspecting = !cachedMeta;
   const found = apps.find(a => a.pkg === pkg);
   const label = (found && found.label) ? found.label : pkg;
 
@@ -1137,177 +1256,262 @@ async function inspectSingleApp(pkg) {
   document.getElementById("selAppIcon").innerHTML = appIconHtml(pkg, label);
   document.getElementById("selAppName").textContent = label;
   document.getElementById("selPkgTitle").textContent = pkg;
-  document.getElementById("selDstPill").textContent = "Inspecting...";
-  document.getElementById("selDstPill").className = "m-tag";
   document.getElementById("appDetailsGrid").style.display = "";
-  document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Inspecting UID, SELinux, sizes...</div>';
   document.getElementById("batchListSlot").style.display = "none";
   document.getElementById("batchListSlot").innerHTML = "";
   document.getElementById("appWarnSlot").innerHTML = "";
-  updateSyncBtn();
 
-  const askedSrc = srcUser, askedUser = dstUser;
-  const res = await ksuExec(`sh ${sq(INSPECT)} app_info ${sq(pkg)} ${sq(srcUser)} ${sq(dstUser)}`);
-  if (selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedSrc !== srcUser || askedUser !== dstUser) return;
-  if (res.errno !== 0) {
-    document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Inspection failed.</div>';
-    return;
-  }
-
-  const kv = {};
-  res.stdout.trim().split("\n").forEach(l => { const i = l.indexOf("="); if (i > 0) kv[l.slice(0,i)] = l.slice(i+1); });
-
-  if (found) {
-    found.inDst = kv.IN_DST === "1";
-    refreshVisibleRowsUI();
-  }
-
-  const pill = document.getElementById("selDstPill");
-  if (kv.IN_DST === "1") {
-    pill.textContent = `IN USER ${dstUser}`;
-    pill.className = "m-tag pri";
+  if (cachedMeta) {
+    renderSingleMeta(pkg, cachedMeta, askedDst);
   } else {
-    pill.textContent = "INSTALL-EXISTING";
-    pill.className = "m-tag";
+    document.getElementById("selDstPill").innerHTML = '<span class="m-spin sm"></span>Checking';
+    document.getElementById("selDstPill").className = "m-tag";
   }
-
-  document.getElementById("appDetailsGrid").innerHTML = `
-    <div>
-      <div class="m-kv-lbl">Target UID</div>
-      <div class="m-kv-val">${escapeHtml(kv.TARGET_UID || "-")}</div>
-    </div>
-    <div>
-      <div class="m-kv-lbl">appId</div>
-      <div class="m-kv-val">${escapeHtml(kv.APP_ID || "-")}</div>
-    </div>
-    <div style="grid-column:1/-1;">
-      <div class="m-kv-lbl">SELinux Context</div>
-      <div class="m-kv-val mono">${escapeHtml(kv.TARGET_CTX || "-")}</div>
-    </div>
-    <div>
-      <div class="m-kv-lbl">Source User ${escapeHtml(srcUser)} (CE / DE / Data / OBB / Media)</div>
-      <div class="m-kv-val">${escapeHtml(kv.SRC_CE_SZ)} / ${escapeHtml(kv.SRC_DE_SZ)} / ${escapeHtml(kv.SRC_EXT_SZ)} / ${escapeHtml(kv.SRC_OBB_SZ || "0")} / ${escapeHtml(kv.SRC_MEDIA_SZ || "0")}</div>
-    </div>
-    <div>
-      <div class="m-kv-lbl">Target User ${escapeHtml(dstUser)} (CE / DE / Data / OBB / Media)</div>
-      <div class="m-kv-val">${escapeHtml(kv.DST_CE_SZ)} / ${escapeHtml(kv.DST_DE_SZ)} / ${escapeHtml(kv.DST_EXT_SZ)} / ${escapeHtml(kv.DST_OBB_SZ || "0")} / ${escapeHtml(kv.DST_MEDIA_SZ || "0")}</div>
-    </div>
-  `;
-
-  let warns = "";
-  const appIdNum = Number(kv.APP_ID);
-  if (!appIdNum || appIdNum < 10000) {
-    blockedSysUid = true;
-    warns += `<div class="m-notice err">System UID (&lt;10000) — syncing blocked to prevent system state corruption.</div>`;
-  }
-  if (kv.KEYSTORE_WARN === "1") {
-    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected — saved logins may require signing in again on User ${escapeHtml(dstUser)}.</div>`;
-  }
-  document.getElementById("appWarnSlot").innerHTML = warns;
-  updateSyncBtn();
-}
-
-async function inspectBatchApps() {
-  const pkgsSnapshot = selectedPkgs.slice();
-  blockedSysUid = false;
-  batchInspect = [];
-
-  document.getElementById("infoCard").style.display = "block";
-  document.getElementById("selAppIcon").style.display = "none";
-  document.getElementById("selAppName").textContent = `${pkgsSnapshot.length} Applications Selected`;
-  document.getElementById("selPkgTitle").textContent = `Batch queue → User ${dstUser}`;
-  document.getElementById("selDstPill").textContent = "Inspecting...";
-  document.getElementById("selDstPill").className = "m-tag";
-  document.getElementById("appDetailsGrid").style.display = "none";
-  document.getElementById("appDetailsGrid").innerHTML = "";
-  const slot = document.getElementById("batchListSlot");
-  slot.style.display = "flex";
-  slot.innerHTML = '<div class="m-row-summary">Inspecting selected packages...</div>';
-  document.getElementById("appWarnSlot").innerHTML = "";
+  renderSingleGrid(cachedMeta, cachedSizes, askedSrc, askedDst);
   updateSyncBtn();
 
-  const askedSrc = srcUser, askedDst = dstUser;
-  const items = [];
-  for (let i = 0; i < pkgsSnapshot.length; i += 60) {
-    const chunk = pkgsSnapshot.slice(i, i + 60);
-    const args = chunk.map(sq).join(" ");
-    const res = await ksuExec(`sh ${sq(INSPECT)} batch_info ${sq(askedSrc)} ${sq(askedDst)} ${args}`);
-    if (selectedPkgs.join(",") !== pkgsSnapshot.join(",") || askedSrc !== srcUser || askedDst !== dstUser) return;
+  let meta = cachedMeta;
+  if (!meta) {
+    const res = await ksuExec(`sh ${sq(INSPECT)} app_meta ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}`);
+    if (seq !== inspectSeq || selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedSrc !== srcUser || askedDst !== dstUser) return;
+    inspecting = false;
     if (res.errno !== 0) {
-      slot.innerHTML = '<div class="m-row-summary">Batch inspection failed.</div>';
+      document.getElementById("selDstPill").textContent = "ERROR";
+      document.getElementById("selDstPill").className = "m-tag err";
+      document.getElementById("appDetailsGrid").innerHTML = '<div class="m-row-summary" style="grid-column:1/-1;">Metadata inspection failed.</div>';
+      updateSyncBtn();
       return;
     }
-    res.stdout.trim().split("\n").filter(Boolean).forEach(line => {
-      const [pkg, appIdStr, inDstStr, ksStr, srcCeSz, dstCeSz] = line.split("|");
-      items.push({
-        pkg,
-        appId: Number(appIdStr) || 0,
-        inDst: inDstStr === "1",
-        keystoreWarn: ksStr === "1",
-        srcCeSz: srcCeSz || "0",
-        dstCeSz: dstCeSz || "0"
-      });
-    });
+    meta = parseKv(res.stdout);
+    setCached(inspectMetaCache, cKey, meta);
+    if (found) {
+      found.inDst = meta.IN_DST === "1";
+      refreshVisibleRowsUI();
+    }
+    renderSingleMeta(pkg, meta, askedDst);
+    renderSingleGrid(meta, cachedSizes, askedSrc, askedDst);
+    updateSyncBtn();
   }
 
-  batchInspect = items;
-  let inDstCount = 0;
-  const blocked = [];
-  const ksApps = [];
-  slot.innerHTML = "";
+  if (!cachedSizes) {
+    const sRes = await ksuExec(`sh ${sq(INSPECT)} app_sizes ${sq(pkg)} ${sq(askedSrc)} ${sq(askedDst)}`);
+    if (seq !== inspectSeq || selectedPkgs.length !== 1 || selectedPkgs[0] !== pkg || askedSrc !== srcUser || askedDst !== dstUser) return;
+    const sizes = sRes.errno === 0 ? parseKv(sRes.stdout) : {
+      SRC_CE_SZ: "?", SRC_DE_SZ: "?", SRC_EXT_SZ: "?", SRC_OBB_SZ: "?", SRC_MEDIA_SZ: "?",
+      DST_CE_SZ: "?", DST_DE_SZ: "?", DST_EXT_SZ: "?", DST_OBB_SZ: "?", DST_MEDIA_SZ: "?"
+    };
+    if (sRes.errno === 0) setCached(inspectSizeCache, cKey, sizes);
+    renderSingleGrid(meta, sizes, askedSrc, askedDst);
+  }
+}
 
-  items.forEach(item => {
-    const found = apps.find(a => a.pkg === item.pkg);
-    if (found) found.inDst = item.inDst;
-    const label = (found && found.label) ? found.label : item.pkg;
-    const isBlocked = !item.appId || item.appId < 10000;
-    if (isBlocked) blocked.push(item.pkg);
-    if (item.keystoreWarn) ksApps.push(label);
-    if (item.inDst) inDstCount++;
+function batchRowTagHtml(item, dst) {
+  if (!item.metaLoaded) return `<span class="m-tag"><span class="m-spin sm" style="margin-right:0;"></span></span>`;
+  const isBlocked = !item.appId || item.appId < 10000;
+  if (isBlocked) return `<span class="m-tag err">SYS UID</span>`;
+  return item.inDst
+    ? `<span class="m-tag pri">USER ${escapeHtml(dst)}</span>`
+    : `<span class="m-tag">NEW</span>`;
+}
 
-    const tagHtml = isBlocked
-      ? `<span class="m-tag err">SYS UID</span>`
-      : item.inDst
-        ? `<span class="m-tag pri">USER ${escapeHtml(dstUser)}</span>`
-        : `<span class="m-tag">NEW</span>`;
+function batchRowSizeHtml(item) {
+  if (item.sizeLoaded) return `${escapeHtml(item.srcCeSz)} → ${escapeHtml(item.dstCeSz)}`;
+  if (!item.metaLoaded) return `<span class="m-spin sm"></span>Checking metadata…`;
+  return `<span class="m-spin sm"></span>Measuring size…`;
+}
 
-    const row = document.createElement("div");
-    row.className = "m-batch-item";
-    row.innerHTML = `
-      <div class="m-app-icon-wrap">${appIconHtml(item.pkg, label)}</div>
-      <div class="m-row-main">
-        <div class="m-row-title" style="font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(label)}</div>
-        <div class="m-pkg-ellipsis" style="font-size:12px;">${escapeHtml(item.srcCeSz)} → ${escapeHtml(item.dstCeSz)}</div>
-      </div>
-      ${tagHtml}
-      <button class="m-icon-btn" style="width:28px;height:28px;" aria-label="Remove" onclick="removePkgFromSelection('${escapeHtml(item.pkg)}')">
-        <svg class="m-ico" style="width:14px;height:14px;color:var(--m-actions);" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    `;
-    slot.appendChild(row);
-  });
-
-  refreshVisibleRowsUI();
+function updateBatchSummaryUI(items, dst, statusMsg) {
+  const blocked = items.filter(x => x.metaLoaded && (!x.appId || x.appId < 10000)).map(x => x.pkg);
+  const ksApps = items.filter(x => x.metaLoaded && x.keystoreWarn).map(x => x.label);
+  const inDstCount = items.filter(x => x.inDst).length;
   blockedSysUid = blocked.length > 0;
-  document.getElementById("selPkgTitle").textContent = `${inDstCount} in User ${dstUser} · ${items.length - inDstCount} new`;
+  document.getElementById("selPkgTitle").textContent = `${inDstCount} in User ${dst} · ${items.length - inDstCount} new`;
   const pill = document.getElementById("selDstPill");
-  if (blockedSysUid) {
+  if (inspecting) {
+    pill.innerHTML = '<span class="m-spin sm"></span>Checking';
+    pill.className = "m-tag";
+  } else if (blockedSysUid) {
     pill.textContent = `${blocked.length} BLOCKED`;
     pill.className = "m-tag err";
   } else {
     pill.textContent = `BATCH (${items.length})`;
     pill.className = "m-tag pri";
   }
-
   let warns = "";
+  if (statusMsg) {
+    warns += `<div class="m-loader-row"><span class="m-spin"></span><span>${escapeHtml(statusMsg)}</span></div>`;
+  }
   if (blockedSysUid) {
     warns += `<div class="m-notice err">System UID (&lt;10000) package(s) blocked: ${escapeHtml(blocked.join(", "))}.<div style="margin-top:8px;"><button class="m-btn err-soft sm" onclick="removeBlockedFromSelection()">Remove ${blocked.length} blocked</button></div></div>`;
   }
   if (ksApps.length) {
-    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected in: ${escapeHtml(ksApps.join(", "))} — logins may require signing in again on User ${escapeHtml(dstUser)}.</div>`;
+    warns += `<div class="m-notice warn">Encrypted/Keystore prefs detected in: ${escapeHtml(ksApps.join(", "))} — logins may require signing in again on User ${escapeHtml(dst)}.</div>`;
   }
   document.getElementById("appWarnSlot").innerHTML = warns;
+}
+
+async function inspectBatchApps(force) {
+  const seq = ++inspectSeq;
+  const pkgsSnapshot = selectedPkgs.slice();
+  const askedSrc = srcUser, askedDst = dstUser;
+  blockedSysUid = false;
+
+  const items = pkgsSnapshot.map(pkg => {
+    const found = apps.find(a => a.pkg === pkg);
+    const label = (found && found.label) ? found.label : pkg;
+    const cKey = inspectCacheKey(askedSrc, askedDst, pkg);
+    const meta = force ? null : getCached(inspectMetaCache, cKey);
+    const sz = force ? null : getCached(inspectSizeCache, cKey);
+    return {
+      pkg,
+      label,
+      appId: meta ? meta.appId : 0,
+      inDst: meta ? meta.inDst : (found ? found.inDst : false),
+      keystoreWarn: meta ? meta.keystoreWarn : false,
+      metaLoaded: !!meta,
+      srcCeSz: sz ? sz.srcCeSz : "",
+      dstCeSz: sz ? sz.dstCeSz : "",
+      sizeLoaded: !!sz
+    };
+  });
+  batchInspect = items;
+  const itemByPkg = new Map(items.map(it => [it.pkg, it]));
+  const needMeta = items.filter(it => !it.metaLoaded).map(it => it.pkg);
+  const needSizes = items.filter(it => !it.sizeLoaded).map(it => it.pkg);
+  inspecting = needMeta.length > 0;
+
+  document.getElementById("infoCard").style.display = "block";
+  document.getElementById("selAppIcon").style.display = "none";
+  document.getElementById("selAppName").textContent = `${pkgsSnapshot.length} Applications Selected`;
+  document.getElementById("appDetailsGrid").style.display = "none";
+  document.getElementById("appDetailsGrid").innerHTML = "";
+  const slot = document.getElementById("batchListSlot");
+  slot.style.display = "flex";
+
+  // Optimistically render all rows immediately so tab switching never stalls.
+  const frag = document.createDocumentFragment();
+  const rowEls = new Map();
+  items.forEach(item => {
+    const row = document.createElement("div");
+    row.className = "m-batch-item";
+    row.innerHTML = `
+      <div class="m-app-icon-wrap">${appIconHtml(item.pkg, item.label)}</div>
+      <div class="m-row-main">
+        <div class="m-row-title" style="font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.label)}</div>
+        <div class="m-pkg-ellipsis m-batch-sz" style="font-size:12px;">${batchRowSizeHtml(item)}</div>
+      </div>
+      <span class="m-batch-tag">${batchRowTagHtml(item, askedDst)}</span>
+      <button class="m-icon-btn" style="width:28px;height:28px;" aria-label="Remove" onclick="removePkgFromSelection('${escapeHtml(item.pkg)}')">
+        <svg class="m-ico" style="width:14px;height:14px;color:var(--m-actions);" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    `;
+    rowEls.set(item.pkg, row);
+    frag.appendChild(row);
+  });
+  slot.innerHTML = "";
+  slot.appendChild(frag);
+
+  const patchRow = (item) => {
+    const row = rowEls.get(item.pkg);
+    if (!row) return;
+    const szEl = row.querySelector(".m-batch-sz");
+    if (szEl) szEl.innerHTML = batchRowSizeHtml(item);
+    const tgEl = row.querySelector(".m-batch-tag");
+    if (tgEl) tgEl.innerHTML = batchRowTagHtml(item, askedDst);
+  };
+
+  updateBatchSummaryUI(
+    items,
+    askedDst,
+    needMeta.length
+      ? `Checking metadata (0 / ${needMeta.length} apps)…`
+      : needSizes.length
+        ? `Measuring storage sizes (0 / ${needSizes.length} apps)…`
+        : ""
+  );
   updateSyncBtn();
+
+  // Phase 1: fast metadata in chunks of 12.
+  let metaDone = 0;
+  for (let i = 0; i < needMeta.length; i += 12) {
+    const chunk = needMeta.slice(i, i + 12);
+    const args = chunk.map(sq).join(" ");
+    const res = await ksuExec(`sh ${sq(INSPECT)} batch_meta ${sq(askedSrc)} ${sq(askedDst)} ${args}`);
+    if (seq !== inspectSeq || askedSrc !== srcUser || askedDst !== dstUser) return;
+    if (res.errno !== 0) {
+      inspecting = false;
+      updateBatchSummaryUI(items, askedDst, "");
+      document.getElementById("appWarnSlot").innerHTML += '<div class="m-notice err">Batch metadata inspection failed.</div>';
+      updateSyncBtn();
+      return;
+    }
+    res.stdout.trim().split("\n").filter(Boolean).forEach(line => {
+      const [pkg, appIdStr, inDstStr, ksStr] = line.split("|");
+      const it = itemByPkg.get(pkg);
+      if (!it) return;
+      const meta = { appId: Number(appIdStr) || 0, inDst: inDstStr === "1", keystoreWarn: ksStr === "1" };
+      setCached(inspectMetaCache, inspectCacheKey(askedSrc, askedDst, pkg), meta);
+      it.appId = meta.appId;
+      it.inDst = meta.inDst;
+      it.keystoreWarn = meta.keystoreWarn;
+      it.metaLoaded = true;
+      const found = apps.find(a => a.pkg === pkg);
+      if (found) found.inDst = meta.inDst;
+      patchRow(it);
+    });
+    metaDone += chunk.length;
+    if (metaDone >= needMeta.length) inspecting = false;
+    updateBatchSummaryUI(
+      items,
+      askedDst,
+      metaDone < needMeta.length
+        ? `Checking metadata (${metaDone} / ${needMeta.length} apps)…`
+        : needSizes.length
+          ? `Measuring storage sizes (0 / ${needSizes.length} apps)…`
+          : ""
+    );
+    updateSyncBtn();
+  }
+  if (needMeta.length) refreshVisibleRowsUI();
+  inspecting = false;
+  updateSyncBtn();
+
+  // Phase 2: slow du -sh sizes in small chunks of 4 for live progress.
+  let szDone = 0;
+  for (let i = 0; i < needSizes.length; i += 4) {
+    const chunk = needSizes.slice(i, i + 4);
+    const args = chunk.map(sq).join(" ");
+    const res = await ksuExec(`sh ${sq(INSPECT)} batch_sizes ${sq(askedSrc)} ${sq(askedDst)} ${args}`);
+    if (seq !== inspectSeq || askedSrc !== srcUser || askedDst !== dstUser) return;
+    if (res.errno === 0) {
+      res.stdout.trim().split("\n").filter(Boolean).forEach(line => {
+        const [pkg, srcCeSz, dstCeSz] = line.split("|");
+        const it = itemByPkg.get(pkg);
+        if (!it) return;
+        const sz = { srcCeSz: srcCeSz || "0", dstCeSz: dstCeSz || "0" };
+        setCached(inspectSizeCache, inspectCacheKey(askedSrc, askedDst, pkg), sz);
+        it.srcCeSz = sz.srcCeSz;
+        it.dstCeSz = sz.dstCeSz;
+        it.sizeLoaded = true;
+        patchRow(it);
+      });
+    } else {
+      chunk.forEach(pkg => {
+        const it = itemByPkg.get(pkg);
+        if (!it) return;
+        it.srcCeSz = "?";
+        it.dstCeSz = "?";
+        it.sizeLoaded = true;
+        patchRow(it);
+      });
+    }
+    szDone += chunk.length;
+    updateBatchSummaryUI(
+      items,
+      askedDst,
+      szDone < needSizes.length ? `Measuring storage sizes (${szDone} / ${needSizes.length} apps)…` : ""
+    );
+  }
 }
 
 function removePkgFromSelection(pkg) {
@@ -1316,7 +1520,7 @@ function removePkgFromSelection(pkg) {
   updatePickedAppSummary();
   refreshVisibleRowsUI();
   updateAppsHeader();
-  inspectSelection(true);
+  inspectSelection(false);
 }
 
 function removeBlockedFromSelection() {
@@ -1326,7 +1530,7 @@ function removeBlockedFromSelection() {
   updatePickedAppSummary();
   refreshVisibleRowsUI();
   updateAppsHeader();
-  inspectSelection(true);
+  inspectSelection(false);
 }
 
 function updateSyncBtn() {
@@ -1335,9 +1539,10 @@ function updateSyncBtn() {
   const sU = users.find(u => u.id === srcUser);
   const dU = users.find(u => u.id === dstUser);
   const running = runState === "RUNNING";
-  if (!selectedPkgs.length || !srcUser || !dstUser || srcUser === dstUser || !sU || !dU || !sU.running || !dU.running || blockedSysUid || running) {
+  if (!selectedPkgs.length || !srcUser || !dstUser || srcUser === dstUser || !sU || !dU || !sU.running || !dU.running || blockedSysUid || inspecting || running) {
     btn.disabled = true;
     btn.textContent = running ? "Job Running..."
+      : inspecting ? "Checking App..."
       : blockedSysUid ? "Blocked (System UID)"
       : !selectedPkgs.length ? "Select an App"
       : (!sU ? "No Source User"
@@ -1351,11 +1556,12 @@ function updateSyncBtn() {
     btn.textContent = `Copy User ${srcUser} → User ${dstUser}`;
   }
   if (bBtn) {
-    const canBak = selectedPkgs.length > 0 && !!srcUser && !!sU && sU.running && !blockedSysUid && !running;
+    const canBak = selectedPkgs.length > 0 && !!srcUser && !!sU && sU.running && !blockedSysUid && !inspecting && !running;
     bBtn.disabled = !canBak;
     bBtn.textContent = !selectedPkgs.length
       ? (srcUser ? `Backup from User ${srcUser}` : "Backup Selected App(s)")
       : running ? "Job Running..."
+      : inspecting ? "Checking App..."
       : blockedSysUid ? "Blocked (System UID)"
       : (!sU || !sU.running ? `Unlock User ${srcUser} to Backup`
       : `Backup User ${srcUser} (${selectedPkgs.length} app${selectedPkgs.length > 1 ? "s" : ""})`);
@@ -1365,7 +1571,7 @@ function updateSyncBtn() {
 function validUidJs(u) { return u === "0" || /^[1-9][0-9]*$/.test(u); }
 
 async function startSync() {
-  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !validUidJs(srcUser) || !validUidJs(dstUser) || srcUser === dstUser || blockedSysUid) return;
+  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !validUidJs(srcUser) || !validUidJs(dstUser) || srcUser === dstUser || blockedSysUid || inspecting) return;
   const bakTarget = document.getElementById("optBakTarget").checked;
   const isBatch = selectedPkgs.length > 1;
   const ownerWarn = dstUser === "0" ? "\n\nCAUTION: Target is User 0 (primary owner account)." : "";
@@ -1412,7 +1618,7 @@ async function startSync() {
 }
 
 async function startBackup() {
-  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !validUidJs(srcUser) || blockedSysUid) return;
+  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !validUidJs(srcUser) || blockedSysUid || inspecting) return;
   const sU = users.find(u => u.id === srcUser);
   if (!sU || !sU.running) { toast(`Unlock User ${srcUser} first`); return; }
   const incExt = document.getElementById("optExt").checked ? "1" : "0";
@@ -1554,6 +1760,7 @@ async function pollStatus() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     updateSyncBtn();
     if (wasPolling) {
+      invalidateInspectCache();
       await loadBackups();
       await loadLogs();
       await loadApps();

@@ -216,6 +216,124 @@ case "$CMD" in
     rm -f "$TMP_DST" "$TMP_UIDS"
     ;;
 
+  app_meta)
+    PKG="$2"
+    SRC="$3"
+    DST="$4"
+    valid_pkg "$PKG" || { dbg "inspect app_meta invalid pkg=$PKG"; exit 1; }
+    valid_pair "$SRC" "$DST" || { dbg "inspect app_meta invalid pair src=$SRC dst=$DST"; exit 1; }
+
+    DUMP=$(dumpsys package "$PKG" 2>/dev/null)
+    APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    [ -z "$APP_ID" ] && APP_ID=0
+
+    if [ "$APP_ID" -lt 10000 ] 2>/dev/null; then
+      TARGET_UID_STR="System UID ($APP_ID - blocked)"
+      CTX="Blocked (< 10000)"
+    else
+      APP_NUM=$((APP_ID - 10000))
+      DST_UID_NUM=$((DST * 100000 + APP_ID))
+      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+      CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
+      TARGET_UID_STR="u${DST}_a${APP_NUM} ($DST_UID_NUM)"
+    fi
+
+    IN_SRC=0; pm list packages --user "$SRC" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IN_SRC=1
+    IN_DST=0; pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IN_DST=1
+
+    KEYSTORE_WARN=0
+    if ls "/data/user/$SRC/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
+      KEYSTORE_WARN=1
+    fi
+
+    dbg "app_meta pkg=$PKG src=$SRC dst=$DST appId=$APP_ID in_dst=$IN_DST ks=$KEYSTORE_WARN"
+    echo "SRC_USER=$SRC"
+    echo "DST_USER=$DST"
+    echo "APP_ID=$APP_ID"
+    echo "TARGET_UID=$TARGET_UID_STR"
+    echo "TARGET_CTX=$CTX"
+    echo "IN_SRC=$IN_SRC"
+    echo "IN_DST=$IN_DST"
+    echo "KEYSTORE_WARN=$KEYSTORE_WARN"
+    ;;
+
+  app_sizes)
+    PKG="$2"
+    SRC="$3"
+    DST="$4"
+    valid_pkg "$PKG" || { dbg "inspect app_sizes invalid pkg=$PKG"; exit 1; }
+    valid_pair "$SRC" "$DST" || { dbg "inspect app_sizes invalid pair src=$SRC dst=$DST"; exit 1; }
+
+    SRC_CE_SZ=$(du -sh "/data/user/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_DE_SZ=$(du -sh "/data/user_de/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_EXT_SZ=$(du -sh "/data/media/$SRC/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_OBB_SZ=$(du -sh "/data/media/$SRC/Android/obb/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_MEDIA_SZ=$(du -sh "/data/media/$SRC/Android/media/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_CE_SZ=$(du -sh "/data/user/$DST/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_DE_SZ=$(du -sh "/data/user_de/$DST/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_EXT_SZ=$(du -sh "/data/media/$DST/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_OBB_SZ=$(du -sh "/data/media/$DST/Android/obb/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_MEDIA_SZ=$(du -sh "/data/media/$DST/Android/media/$PKG" 2>/dev/null | awk '{print $1}')
+
+    dbg "app_sizes pkg=$PKG src=$SRC dst=$DST src_ce=${SRC_CE_SZ:-0} src_de=${SRC_DE_SZ:-0} src_ext=${SRC_EXT_SZ:-0} src_obb=${SRC_OBB_SZ:-0} src_media=${SRC_MEDIA_SZ:-0}"
+    echo "SRC_CE_SZ=${SRC_CE_SZ:-0}"
+    echo "SRC_DE_SZ=${SRC_DE_SZ:-0}"
+    echo "SRC_EXT_SZ=${SRC_EXT_SZ:-0}"
+    echo "SRC_OBB_SZ=${SRC_OBB_SZ:-0}"
+    echo "SRC_MEDIA_SZ=${SRC_MEDIA_SZ:-0}"
+    echo "DST_CE_SZ=${DST_CE_SZ:-0}"
+    echo "DST_DE_SZ=${DST_DE_SZ:-0}"
+    echo "DST_EXT_SZ=${DST_EXT_SZ:-0}"
+    echo "DST_OBB_SZ=${DST_OBB_SZ:-0}"
+    echo "DST_MEDIA_SZ=${DST_MEDIA_SZ:-0}"
+    ;;
+
+  batch_meta)
+    SRC="$2"
+    DST="$3"
+    shift 3
+    valid_pair "$SRC" "$DST" || { dbg "inspect batch_meta invalid pair src=$SRC dst=$DST"; exit 1; }
+    TMP_DST="$WORK/.batch_dst.$$"
+    TMP_UIDS="$WORK/.batch_uids.$$"
+    pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/\1/p' > "$TMP_DST"
+    pm list packages -U --user "$SRC" 2>/dev/null | tr -d '\r' > "$TMP_UIDS"
+    for PKG in "$@"; do
+      valid_pkg "$PKG" || continue
+      APP_ID=$(awk -v p="package:$PKG" '$1 == p { for (i=2; i<=NF; i++) if ($i ~ /^uid:/) { sub(/^uid:/, "", $i); sub(/,.*/, "", $i); print $i; exit } }' "$TMP_UIDS" 2>/dev/null)
+      if [ -n "$APP_ID" ] && [ "$APP_ID" -ge 100000 ] 2>/dev/null; then
+        APP_ID=$((APP_ID % 100000))
+      fi
+      if [ -z "$APP_ID" ]; then
+        DUMP=$(dumpsys package "$PKG" 2>/dev/null)
+        APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+        [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+      fi
+      echo "$APP_ID" | grep -qxE '[0-9]+' || APP_ID=0
+      IN_DST=0
+      grep -qxF "$PKG" "$TMP_DST" 2>/dev/null && IN_DST=1
+      KEYSTORE_WARN=0
+      if ls "/data/user/$SRC/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
+        KEYSTORE_WARN=1
+      fi
+      echo "$PKG|$APP_ID|$IN_DST|$KEYSTORE_WARN"
+    done
+    rm -f "$TMP_DST" "$TMP_UIDS"
+    ;;
+
+  batch_sizes)
+    SRC="$2"
+    DST="$3"
+    shift 3
+    valid_pair "$SRC" "$DST" || { dbg "inspect batch_sizes invalid pair src=$SRC dst=$DST"; exit 1; }
+    for PKG in "$@"; do
+      valid_pkg "$PKG" || continue
+      SRC_CE_SZ=$(du -sh "/data/user/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
+      DST_CE_SZ=$(du -sh "/data/user/$DST/$PKG" 2>/dev/null | awk '{print $1}')
+      echo "$PKG|${SRC_CE_SZ:-0}|${DST_CE_SZ:-0}"
+    done
+    ;;
+
   backups)
     ls -lht "$BACKUP_DIR"/*.set 2>/dev/null | awk '{
       dt = ($6 ~ /^[0-9]{4}-/) ? ($6 " " $7) : ($6 " " $7 " " $8)
