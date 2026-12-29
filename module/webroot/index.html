@@ -160,7 +160,7 @@
         <div class="m-row">
           <div class="m-row-main">
             <div class="m-row-title">Include external Android/data</div>
-            <div class="m-row-summary">Caches &amp; Backup_* temp dirs skipped</div>
+            <div class="m-row-summary">App files on shared storage (ext_data_rw)</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optExt" checked /><span class="m-slider"></span></label>
         </div>
@@ -180,8 +180,15 @@
         </div>
         <div class="m-row">
           <div class="m-row-main">
-            <div id="optFixXmlTitle" class="m-row-title">Rewrite source paths in XML</div>
-            <div class="m-row-summary">Updates hardcoded paths in shared_prefs</div>
+            <div class="m-row-title">Include app cache &amp; code_cache</div>
+            <div class="m-row-summary">Copies internal &amp; external caches with cache GID/SELinux</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optCache" /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div id="optFixXmlTitle" class="m-row-title">Rewrite source paths</div>
+            <div class="m-row-summary">Updates text configs (XML/JSON/INI/txt) &amp; SQLite DBs</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optFixXml" checked /><span class="m-slider"></span></label>
         </div>
@@ -194,8 +201,8 @@
         </div>
         <div class="m-row">
           <div class="m-row-main">
-            <div class="m-row-title">Include app_webview &amp; no_backup</div>
-            <div class="m-row-summary">Off recommended to avoid lock/ID clashes</div>
+            <div class="m-row-title">Keep FCM push token (gms.appid.xml)</div>
+            <div class="m-row-summary">Off regenerates push IDs; app_webview &amp; no_backup always copy</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optVolatile" /><span class="m-slider"></span></label>
         </div>
@@ -895,7 +902,7 @@ function updateUserUI() {
   const stopTitle = document.getElementById("optStopSrcTitle");
   if (stopTitle) stopTitle.textContent = srcUser ? `Stop User ${srcUser} app before reading` : "Stop source app before reading";
   const xmlTitle = document.getElementById("optFixXmlTitle");
-  if (xmlTitle) xmlTitle.textContent = srcUser ? `Rewrite User ${srcUser} paths in XML` : "Rewrite source paths in XML";
+  if (xmlTitle) xmlTitle.textContent = srcUser ? `Rewrite User ${srcUser} paths` : "Rewrite source paths";
 
   updateChipLabels();
   updatePickedAppSummary();
@@ -1895,7 +1902,8 @@ async function startSync() {
     document.getElementById("optVolatile").checked ? "1" : "0",
     document.getElementById("optStopSrc").checked ? "1" : "0",
     document.getElementById("optObb").checked ? "1" : "0",
-    document.getElementById("optMedia").checked ? "1" : "0"
+    document.getElementById("optMedia").checked ? "1" : "0",
+    document.getElementById("optCache").checked ? "1" : "0"
   ];
 
   document.getElementById("logBox").textContent = "Launching sync...\n";

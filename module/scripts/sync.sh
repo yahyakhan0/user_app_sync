@@ -502,6 +502,7 @@ ctx_of() {
 
 own_tree() {
   assert_safe_dst_path "$1"
+  _src_ref="${2:-}"
   [ -d "$1" ] && [ ! -L "$1" ] || return 0
   CTX=$(ctx_of "$1")
   ROOT_MODE=700
@@ -516,6 +517,42 @@ own_tree() {
     chown -hRP "$TARGET_UID_NUM:$TARGET_UID_NUM" "$e"
     [ "$SE_MODE" != "Disabled" ] && chcon -hR "$CTX" "$e"
   done
+  # Preserve any distinct per-file SELinux types from read-only $SRC (remapped to target MCS level).
+  if [ "$SE_MODE" != "Disabled" ] && [ -n "$_src_ref" ] && [ -d "$_src_ref" ] && [ ! -L "$_src_ref" ]; then
+    _tgt_type=$(printf '%s' "$CTX" | sed -n 's/^u:object_r:\([^:]*\):s0.*/\1/p')
+    _tgt_level=$(printf '%s' "$CTX" | sed -n 's/^u:object_r:[^:]*:\(s0[^ ]*\)$/\1/p')
+    _src_base_ctx=$(ls -Zd "$_src_ref" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
+    _src_base_type=$(printf '%s' "$_src_base_ctx" | sed -n 's/^u:object_r:\([^:]*\):s0.*/\1/p')
+    if [ -n "$_tgt_type" ] && [ -n "$_tgt_level" ]; then
+      _se_diff="${WORK:-/tmp}/.se_types.$$"
+      find "$_src_ref" \( -name cache -o -name code_cache -o -name lib \) -prune -o -exec ls -Zd {} + 2>/dev/null \
+        | awk -v sbt="$_src_base_type" -v tt="$_tgt_type" -v sr="$_src_ref/" '
+            {
+              ctx = $1
+              sub(/^[^[:space:]]+[[:space:]]+/, "")
+              sub(/\r$/, "")
+              if (ctx !~ /^u:object_r:[^:]+:s0/) next
+              n = split(ctx, a, ":")
+              ftype = a[3]
+              if (ftype == "" || ftype == "unlabeled" || ftype == sbt || ftype == tt) next
+              if (index($0, sr) == 1) {
+                rel = substr($0, length(sr) + 1)
+                if (rel != "") print ftype "|" rel
+              }
+            }
+          ' > "$_se_diff" 2>/dev/null || true
+      _remapped=0
+      while IFS='|' read -r _ftype _rel; do
+        [ -n "$_ftype" ] && [ -n "$_rel" ] || continue
+        _dst_item="$1/$_rel"
+        [ -e "$_dst_item" ] || [ -L "$_dst_item" ] || continue
+        assert_safe_dst_path "$_dst_item"
+        chcon -h "u:object_r:${_ftype}:${_tgt_level}" "$_dst_item" 2>/dev/null && _remapped=$((_remapped + 1)) || true
+      done < "$_se_diff"
+      rm -f "$_se_diff"
+      [ "$_remapped" -gt 0 ] && log "Preserved distinct SELinux type on $_remapped item(s) in $1"
+    fi
+  fi
   # Ensure cache/code_cache exist and ALWAYS enforce AOSP installd cache GID, mode,
   # and SELinux context even if those directories already exist (DataBackup pattern).
   CACHE_GID="$TARGET_UID_NUM"
@@ -636,6 +673,67 @@ restore_saved_perms() {
   log "Restored $RESTORED_PERMS granted perm(s), $REVOKED_PERMS revoked perm(s), $RESTORED_OPS AppOp(s)."
 }
 
+_probe_media_dir() {
+  _pm_parent="$1"
+  _pm_skip="$2"
+  _pm_g=""
+  _pm_ctx=""
+  _pm_pctx=""
+  [ -d "$_pm_parent" ] && [ ! -L "$_pm_parent" ] || return 1
+  _pm_pctx=$(ls -Zd "$_pm_parent" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
+  _pm_n=0
+  for _sib in "$_pm_parent"/*; do
+    [ -d "$_sib" ] && [ ! -L "$_sib" ] && [ "$_sib" != "$_pm_skip" ] || continue
+    case "${_sib##*/}" in *.keep) continue ;; esac
+    if [ -z "$_pm_g" ]; then
+      _sg=$(stat -c '%g' "$_sib" 2>/dev/null | tr -d ' \r\n')
+      case "$_sg" in
+        ''|0|*[!0-9]*) ;;
+        *) _pm_g="$_sg" ;;
+      esac
+    fi
+    if [ -z "$_pm_ctx" ]; then
+      _sc=$(ls -Zd "$_sib" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
+      if [ -n "$_sc" ]; then
+        case "$_sc" in
+          *:s0:c*,c*,c*,c*)
+            [ -n "$_pm_pctx" ] && _pm_ctx="$_pm_pctx" || _pm_ctx=$(printf '%s' "$_sc" | sed 's/:s0:.*/:s0/')
+            ;;
+          *) _pm_ctx="$_sc" ;;
+        esac
+      fi
+    fi
+    _pm_n=$((_pm_n + 1))
+    [ -n "$_pm_g" ] && [ -n "$_pm_ctx" ] && break
+    [ "$_pm_n" -ge 10 ] && break
+  done
+  if [ -z "$_pm_g" ]; then
+    _pg=$(stat -c '%g' "$_pm_parent" 2>/dev/null | tr -d ' \r\n')
+    case "$_pg" in
+      ''|0|*[!0-9]*) ;;
+      *) _pm_g="$_pg" ;;
+    esac
+  fi
+  [ -n "$_pm_ctx" ] || _pm_ctx="$_pm_pctx"
+  [ -n "$_pm_g" ] || [ -n "$_pm_ctx" ]
+}
+
+_remap_borrowed_media_ctx() {
+  _rb_ctx="$1"
+  [ -n "$_rb_ctx" ] || return 0
+  case "$_rb_ctx" in
+    *:s0:c*)
+      _rb_type=$(printf '%s' "$_rb_ctx" | sed -n 's/^u:object_r:\([^:]*\):s0.*/\1/p')
+      if [ -n "$_rb_type" ] && valid_uid "${DST:-}"; then
+        printf 'u:object_r:%s:s0:c%s,c%s\n' "$_rb_type" "$((512 + DST % 256))" "$((768 + DST / 256 % 256))"
+      else
+        printf '%s\n' "$_rb_ctx" | sed 's/:s0:.*/:s0/'
+      fi
+      ;;
+    *) printf '%s\n' "$_rb_ctx" ;;
+  esac
+}
+
 apply_media_attrs() {
   DIR="$1"
   PARENT="$2"
@@ -645,45 +743,39 @@ apply_media_attrs() {
   assert_safe_dst_path "$DIR"
   G=""
   M_CTX=""
-  P_CTX=""
-  if [ -d "$PARENT" ] && [ ! -L "$PARENT" ]; then
-    P_CTX=$(ls -Zd "$PARENT" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
-    PROBED=0
-    for sib in "$PARENT"/*; do
-      [ -d "$sib" ] && [ ! -L "$sib" ] && [ "$sib" != "$DIR" ] || continue
-      case "${sib##*/}" in *.keep) continue ;; esac
-      if [ -z "$G" ]; then
-        SG=$(stat -c '%g' "$sib" 2>/dev/null | tr -d ' \r\n')
-        case "$SG" in
-          ''|0|*[!0-9]*) ;;
-          *) G="$SG" ;;
-        esac
-      fi
-      if [ -z "$M_CTX" ]; then
-        SC=$(ls -Zd "$sib" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
-        if [ -n "$SC" ]; then
-          # Avoid copying another app's 4-category per-app MCS context if parent has a valid shared/user context.
-          case "$SC" in
-            *:s0:c*,c*,c*,c*)
-              [ -n "$P_CTX" ] && M_CTX="$P_CTX" || M_CTX=$(printf '%s' "$SC" | sed 's/:s0:.*/:s0/')
-              ;;
-            *) M_CTX="$SC" ;;
-          esac
+  if _probe_media_dir "$PARENT" "$DIR"; then
+    G="$_pm_g"
+    M_CTX="$_pm_ctx"
+  fi
+  # If target user has no siblings and parent context is invalid (e.g. fresh secondary user),
+  # probe $SRC first and then any other existing user read-only before falling back to restorecon.
+  if [ -z "$M_CTX" ] || [ -z "$G" ]; then
+    _sub="${PARENT##*/}"
+    _u_base="${PARENT%/Android/*}"
+    _media_root="${_u_base%/*}"
+    if [ "$_media_root" != "$PARENT" ] && [ -d "$_media_root" ]; then
+      _fb_users=""
+      [ -n "${SRC:-}" ] && [ "$SRC" != "${DST:-}" ] && _fb_users="$SRC"
+      for _ud in "$_media_root"/[0-9]*; do
+        [ -d "$_ud" ] && [ ! -L "$_ud" ] || continue
+        _ou="${_ud##*/}"
+        [ "$_ou" = "${DST:-}" ] && continue
+        [ "$_ou" = "${SRC:-}" ] && continue
+        _fb_users="${_fb_users:+$_fb_users }$_ou"
+      done
+      for _ou in $_fb_users; do
+        _op="$_media_root/$_ou/Android/$_sub"
+        _probe_media_dir "$_op" "" || continue
+        [ -z "$G" ] && [ -n "$_pm_g" ] && G="$_pm_g"
+        if [ -z "$M_CTX" ] && [ -n "$_pm_ctx" ]; then
+          M_CTX=$(_remap_borrowed_media_ctx "$_pm_ctx")
+          log "Fallback $LABEL SELinux context from User $_ou (read-only), remapped for User $DST: $M_CTX"
         fi
-      fi
-      PROBED=$((PROBED + 1))
-      [ -n "$G" ] && [ -n "$M_CTX" ] && break
-      [ "$PROBED" -ge 10 ] && break
-    done
+        [ -n "$G" ] && [ -n "$M_CTX" ] && break
+      done
+    fi
   fi
-  if [ -z "$G" ]; then
-    PG=$(stat -c '%g' "$PARENT" 2>/dev/null | tr -d ' \r\n')
-    case "$PG" in
-      ''|0|*[!0-9]*) G="$DEF_GID" ;;
-      *) G="$PG" ;;
-    esac
-  fi
-  [ -n "$M_CTX" ] || M_CTX="$P_CTX"
+  [ -n "$G" ] || G="$DEF_GID"
   log "Detected $LABEL GID=$G${M_CTX:+ CTX=$M_CTX}"
   chown -hRP "$TARGET_UID_NUM:$G" "$DIR"
   find "$DIR" -type d -exec chmod 2770 {} +
@@ -696,7 +788,7 @@ apply_media_attrs() {
         run_logged "restorecon $LABEL (chcon fallback)" restorecon -RF "$DIR" || true
       fi
     else
-      log "No valid $LABEL SELinux context found on siblings/parent; falling back to restorecon."
+      log "No valid $LABEL SELinux context found on target/source/other users; falling back to restorecon."
       run_logged "restorecon $LABEL" restorecon -RF "$DIR" || true
     fi
   fi
@@ -706,13 +798,19 @@ finish_tree_attrs() {
   DO_EXT="${1:-0}"
   DO_OBB="${2:-0}"
   DO_MEDIA="${3:-0}"
+  DO_PRESERVE_TYPES="${4:-0}"
   fix_links "$DST_CE"
   fix_links "$DST_DE"
   fix_links "$DST_EXT"
   fix_links "$DST_OBB"
   fix_links "$DST_MEDIA"
-  own_tree "$DST_CE"
-  own_tree "$DST_DE"
+  if [ "$DO_PRESERVE_TYPES" = "1" ]; then
+    own_tree "$DST_CE" "${SRC_CE:-}"
+    own_tree "$DST_DE" "${SRC_DE:-}"
+  else
+    own_tree "$DST_CE"
+    own_tree "$DST_DE"
+  fi
   [ "$DO_EXT" = "1" ] && apply_media_attrs "$DST_EXT" "/data/media/$DST/Android/data" "ext_data_rw" "Android/data"
   [ "$DO_OBB" = "1" ] && apply_media_attrs "$DST_OBB" "/data/media/$DST/Android/obb" "ext_obb_rw" "Android/obb"
   [ "$DO_MEDIA" = "1" ] && apply_media_attrs "$DST_MEDIA" "/data/media/$DST/Android/media" "media_rw" "Android/media"
@@ -841,16 +939,65 @@ apply_data() {
     fail "Copy into User $DST failed."
   fi
 
-  finish_tree_attrs "$HAS_EXT" "$HAS_OBB" "$HAS_MEDIA"
+  PRESERVE_SE=0
+  [ "$HOW" = "copy" ] && PRESERVE_SE=1
+  finish_tree_attrs "$HAS_EXT" "$HAS_OBB" "$HAS_MEDIA" "$PRESERVE_SE"
+}
+
+MOD_DIR=$(CDPATH= cd -- "${0%/*}/.." 2>/dev/null && pwd || echo "")
+SQLITE3_BIN=""
+
+run_sqlite3() {
+  _s3_bin="$1"
+  shift
+  case "$_s3_bin" in
+    /data/data/com.termux/files/usr/bin/sqlite3)
+      LD_LIBRARY_PATH="/data/data/com.termux/files/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$_s3_bin" "$@"
+      ;;
+    *)
+      "$_s3_bin" "$@"
+      ;;
+  esac
+}
+
+find_sqlite3() {
+  if [ -n "${SQLITE3_BIN:-}" ] && [ -x "$SQLITE3_BIN" ]; then
+    printf '%s\n' "$SQLITE3_BIN"
+    return 0
+  fi
+  _s3=$(command -v sqlite3 2>/dev/null || true)
+  if [ -n "$_s3" ] && [ -x "$_s3" ] && run_sqlite3 "$_s3" --version >/dev/null 2>&1; then
+    SQLITE3_BIN="$_s3"
+    printf '%s\n' "$SQLITE3_BIN"
+    return 0
+  fi
+  for _cand in \
+    "${MOD_DIR:-}/bin/sqlite3" \
+    /data/adb/modules/user_app_sync/bin/sqlite3 \
+    /data/data/com.termux/files/usr/bin/sqlite3 \
+    /system/bin/sqlite3 \
+    /system/xbin/sqlite3 \
+    /vendor/bin/sqlite3 \
+    /data/adb/ksu/bin/sqlite3 \
+    /data/adb/magisk/sqlite3 \
+    /data/adb/ap/bin/sqlite3; do
+    [ -n "$_cand" ] && [ -f "$_cand" ] && [ -x "$_cand" ] || continue
+    if run_sqlite3 "$_cand" --version >/dev/null 2>&1; then
+      SQLITE3_BIN="$_cand"
+      printf '%s\n' "$SQLITE3_BIN"
+      return 0
+    fi
+  done
+  return 1
 }
 
 is_binary_file() {
   _bf="$1"
-  _bsz=$(stat -c '%s' "$_bf" 2>/dev/null || wc -c < "$_bf" 2>/dev/null | tr -d ' ')
+  _bsz=$(stat -c '%s' "$_bf" 2>/dev/null || wc -c < "$_bf" 2>/dev/null | tr -d ' \t\r\n')
   case "$_bsz" in ''|*[!0-9]*) return 0 ;; esac
   [ "$_bsz" -gt 10485760 ] && return 0
   [ "$_bsz" -eq 0 ] && return 1
-  _bclean=$(tr -d '\000' < "$_bf" 2>/dev/null | wc -c | tr -d ' ')
+  _bclean=$(tr -d '\000' < "$_bf" 2>/dev/null | wc -c | tr -d ' \t\r\n')
   [ "$_bclean" != "$_bsz" ]
 }
 
@@ -869,10 +1016,10 @@ rewrite_sqlite_db() {
     grep -qE "$_db_grep_re" "$_db" 2>/dev/null || return 0
   fi
 
-  if ! command -v sqlite3 >/dev/null 2>&1; then
-    log "WARNING: sqlite3 not available; DB contains User $SRC path strings (raw sed skipped): $_db"
+  _sqlite3=$(find_sqlite3) || {
+    log "WARNING: sqlite3 not available (checked PATH, module bin, Termux, root bins); DB contains User $SRC path strings (raw sed skipped): $_db"
     return 0
-  fi
+  }
 
   # Verify SQLite3 header before running sqlite3.
   _hdr=$(head -c 15 "$_db" 2>/dev/null)
@@ -884,9 +1031,9 @@ rewrite_sqlite_db() {
   _o_ctx=$(ls -Zd "$_db" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
 
   # Checkpoint any unmerged WAL on the target copy first.
-  sqlite3 "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
 
-  _tables=$(sqlite3 "$_db" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>/dev/null) || {
+  _tables=$(run_sqlite3 "$_sqlite3" "$_db" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>/dev/null) || {
     log "WARNING: sqlite3 could not read schema (raw sed skipped): $_db"
     return 0
   }
@@ -898,7 +1045,7 @@ rewrite_sqlite_db() {
     printf '%s\n' "$_tables" | while IFS= read -r _tbl; do
       [ -n "$_tbl" ] || continue
       _qtbl=$(printf '%s' "$_tbl" | sed 's/"/""/g')
-      _cols=$(sqlite3 "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
+      _cols=$(run_sqlite3 "$_sqlite3" "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
         {
           t = toupper($3)
           if (t == "" || t ~ /(TEXT|CHAR|CLOB)/) print $2
@@ -950,10 +1097,10 @@ SQLEOF
     printf 'COMMIT;\n'
   } > "$_sql_file"
 
-  _changed=$(sqlite3 "$_db" < "$_sql_file" 2>/dev/null | tail -n 1 | tr -d ' \r\n')
+  _changed=$(run_sqlite3 "$_sqlite3" "$_db" < "$_sql_file" 2>/dev/null | tail -n 1 | tr -d ' \r\n')
   rm -f "$_sql_file"
 
-  sqlite3 "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
 
   # Restore ownership, mode, and SELinux context on DB and any WAL/SHM sidecars.
   for _df in "$_db" "${_db}-wal" "${_db}-shm"; do

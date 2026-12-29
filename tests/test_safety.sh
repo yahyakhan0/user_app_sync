@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|is_binary_file|rewrite_sqlite_db|rewrite_paths|fix_links|ctx_of|own_tree|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|run_sqlite3|find_sqlite3|is_binary_file|rewrite_sqlite_db|rewrite_paths|fix_links|ctx_of|own_tree|_probe_media_dir|_remap_borrowed_media_ctx|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -153,7 +153,7 @@ sh -c "
   . '$TMP_DIR/helpers.sh'
   log() { printf '%s\n' \"\$*\" >> '$RW_LOG'; }; log_file_only() { :; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'u:object_r:app_data_file:s0:c1,c2,c522,c768'; }
   chown() { :; }; chcon() { echo \"chcon \$*\" >> '$RW_LOG'; }
-  command() { [ \"\$2\" = 'sqlite3' ] && return 1; builtin command \"\$@\"; }
+  find_sqlite3() { return 1; }
   rewrite_paths '$TMP_DIR/rw'
   rewrite_paths '$TMP_DIR/rw_ext'
   [ \"\$PATCHED\" -eq 5 ] || { echo \"PATCHED=\$PATCHED\"; exit 1; }
@@ -486,6 +486,10 @@ assert "yieldFrame()" in html, "missing yieldFrame helper"
 liquid_js = open(sys.argv[2].replace("scripts/inspect.sh", "webroot/liquid.js"), encoding="utf-8").read()
 assert 'documentElement.style.setProperty("--c"' not in liquid_js, "liquid.js must not set --c on documentElement"
 assert 'largeHeader.style.setProperty("--c"' in liquid_js and ".m-large-header" in liquid_js, "liquid.js must set --c on .m-large-header"
+assert 'id="optCache"' in html and 'getElementById("optCache").checked' in html, "WebUI missing optCache toggle or flag passing"
+assert "Include app_webview &amp; no_backup" not in html, "stale optVolatile title remains"
+assert "Rewrite source paths in XML" not in html, "stale optFixXml title remains"
+assert "Backup_* temp dirs skipped" not in html, "stale optExt summary remains"
 print("CONTRACTS_OK")
 PYEOF
 then
@@ -523,12 +527,42 @@ else
   bad "SHA-256 / save_user_perms check failed"
 fi
 
-echo "=== 7. Test ctx_of, own_tree cache enforcement, and apply_media_attrs ==="
+echo "=== 7. Test ctx_of, own_tree cache enforcement, per-file SELinux preservation, and apply_media_attrs ==="
 mkdir -p "$TMP_DIR/own/cache" "$TMP_DIR/own/code_cache" "$TMP_DIR/own/files"
+mkdir -p "$TMP_DIR/own_src/files"
 echo "cached" > "$TMP_DIR/own/cache/item"
 echo "code" > "$TMP_DIR/own/code_cache/item"
+echo "dex" > "$TMP_DIR/own/files/plugin.dex"
+echo "dex" > "$TMP_DIR/own_src/files/plugin.dex"
+echo "normal" > "$TMP_DIR/own/files/plain.txt"
+echo "normal" > "$TMP_DIR/own_src/files/plain.txt"
 mkdir -p "$TMP_DIR/med/Android/data/com.other.app" "$TMP_DIR/med/Android/data/com.example.app/files"
 mkdir -p "$TMP_DIR/med_empty/Android/data/com.example.app/files"
+mkdir -p "$TMP_DIR/mroot/0/Android/data/com.owner.app" "$TMP_DIR/mroot/11/Android/data/com.example.app/files"
+mkdir -p "$TMP_DIR/fakemod/bin" "$TMP_DIR/fakebin"
+printf '#!/bin/sh\necho "3.45.0"\n' > "$TMP_DIR/fakemod/bin/sqlite3"
+chmod +x "$TMP_DIR/fakemod/bin/sqlite3"
+cat > "$TMP_DIR/fakebin/ls" <<'LSEOF'
+#!/bin/sh
+for _a in "$@"; do
+  case "$_a" in
+    -*) continue ;;
+    *case_s0*) echo "u:object_r:app_data_file:s0 $_a" ;;
+    *case_mcs*) echo "u:object_r:privapp_data_file:s0:c5,c256,c522,c768 $_a" ;;
+    *case_unlabeled*) echo "u:object_r:unlabeled:s0 $_a" ;;
+    *com.other.app*) echo "u:object_r:media_rw_data_file:s0:c522,c768 $_a" ;;
+    *com.owner.app*) echo "u:object_r:media_rw_data_file:s0:c512,c768 $_a" ;;
+    *med/Android/data*) echo "u:object_r:storage_file:s0 $_a" ;;
+    *med_empty/Android/data*) echo "u:object_r:storage_file:s0 $_a" ;;
+    *mroot/11/Android/data*) echo "u:object_r:storage_file:s0 $_a" ;;
+    *mroot/0/Android/data*) echo "u:object_r:storage_file:s0 $_a" ;;
+    *own_src/files/plugin.dex*) echo "u:object_r:app_exec_data_file:s0:c1,c2,c512,c768 $_a" ;;
+    *own_src*) echo "u:object_r:app_data_file:s0:c1,c2,c512,c768 $_a" ;;
+    *) echo "u:object_r:app_data_file:s0:c1,c2,c523,c768 $_a" ;;
+  esac
+done
+LSEOF
+chmod +x "$TMP_DIR/fakebin/ls"
 if sh -c "
   . '$TMP_DIR/helpers.sh'
   log() { :; }; run_logged() { echo \"RUN_LOGGED:\$*\" >> '$TMP_DIR/media.calls'; }
@@ -538,39 +572,38 @@ if sh -c "
   API_LEVEL=34
   TARGET_SDK=34
   TARGET_UID_NUM=1110123
-  # Test ctx_of with MCS, without MCS, and unlabeled fallback
-  ls() {
-    case \"\$*\" in
-      *case_s0*) echo 'u:object_r:app_data_file:s0 /x' ;;
-      *case_mcs*) echo 'u:object_r:privapp_data_file:s0:c5,c256,c522,c768 /x' ;;
-      *case_unlabeled*) echo 'u:object_r:unlabeled:s0 /x' ;;
-      *com.other.app*) echo 'u:object_r:media_rw_data_file:s0:c522,c768 /sib' ;;
-      *med/Android/data*) echo 'u:object_r:storage_file:s0 /p' ;;
-      *med_empty/Android/data*) echo 'u:object_r:storage_file:s0 /p' ;;
-      *) echo 'u:object_r:app_data_file:s0 /d' ;;
-    esac
-  }
+  SRC=10; DST=11
+  # Test find_sqlite3 discovers MOD_DIR/bin/sqlite3 when absent from PATH
+  MOD_DIR='$TMP_DIR/fakemod'
+  SQLITE3_BIN=''
+  PATH='/nonexistent'
+  [ \"\$(find_sqlite3)\" = '$TMP_DIR/fakemod/bin/sqlite3' ] || exit 15
+  PATH='$TMP_DIR/fakebin:/usr/local/bin:/usr/bin:/bin'
+
   [ \"\$(ctx_of case_s0)\" = 'u:object_r:app_data_file:s0' ] || exit 1
   [ \"\$(ctx_of case_mcs)\" = 'u:object_r:privapp_data_file:s0:c5,c256,c522,c768' ] || exit 2
   [ \"\$(ctx_of case_unlabeled)\" = \"\$CALC_CTX\" ] || exit 3
 
-  # Test own_tree always enforces cache GID (+10000), mode 2771, and SELinux on pre-existing cache/code_cache
+  # Test own_tree always enforces cache GID (+10000), mode 2771, SELinux on pre-existing cache/code_cache,
+  # AND preserves distinct per-file SELinux types (app_exec_data_file) remapped to target MCS level.
   : > '$TMP_DIR/own.calls'
   chown() { echo \"chown \$*\" >> '$TMP_DIR/own.calls'; }
   chmod() { echo \"chmod \$*\" >> '$TMP_DIR/own.calls'; }
   chcon() { echo \"chcon \$*\" >> '$TMP_DIR/own.calls'; }
-  own_tree '$TMP_DIR/own'
+  own_tree '$TMP_DIR/own' '$TMP_DIR/own_src'
   grep -qxF 'chown -hRP 1110123:1120123 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 4
   grep -qxF 'chmod 2771 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 5
-  grep -qxF 'chcon -hR u:object_r:app_data_file:s0 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 6
+  grep -qxF 'chcon -hR u:object_r:app_data_file:s0:c1,c2,c523,c768 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 6
   grep -qxF 'chown -hRP 1110123:1120123 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 7
   grep -qxF 'chmod 2771 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 8
-  grep -qxF 'chcon -hR u:object_r:app_data_file:s0 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 9
+  grep -qxF 'chcon -hR u:object_r:app_data_file:s0:c1,c2,c523,c768 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 9
+  grep -qxF 'chcon -h u:object_r:app_exec_data_file:s0:c1,c2,c523,c768 $TMP_DIR/own/files/plugin.dex' '$TMP_DIR/own.calls' || exit 16
 
   # Test apply_media_attrs probes sibling GID/context (skips parent storage_file) and uses chcon -hR
   stat() {
     case \"\$*\" in
       *com.other.app*) echo '1078' ;;
+      *com.owner.app*) echo '1078' ;;
       *) echo '0' ;;
     esac
   }
@@ -583,15 +616,22 @@ if sh -c "
   grep -qxF 'chcon -hR u:object_r:media_rw_data_file:s0:c522,c768 $TMP_DIR/med/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 11
   grep -q 'restorecon' '$TMP_DIR/media.calls' && exit 12
 
-  # Test apply_media_attrs falls back to restorecon only when no valid context can be read
+  # Test apply_media_attrs falls back read-only to another user when target user has no siblings and remaps MCS for DST=11 (512+11=523)
+  : > '$TMP_DIR/media.calls'
+  apply_media_attrs '$TMP_DIR/mroot/11/Android/data/com.example.app' '$TMP_DIR/mroot/11/Android/data' 'ext_data_rw' 'Android/data'
+  grep -qxF 'chown -hRP 1110123:1078 $TMP_DIR/mroot/11/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 17
+  grep -qxF 'chcon -hR u:object_r:media_rw_data_file:s0:c523,c768 $TMP_DIR/mroot/11/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 18
+  grep -q 'restorecon' '$TMP_DIR/media.calls' && exit 19
+
+  # Test apply_media_attrs falls back to restorecon only when no valid context can be read anywhere
   : > '$TMP_DIR/media.calls'
   apply_media_attrs '$TMP_DIR/med_empty/Android/data/com.example.app' '$TMP_DIR/med_empty/Android/data' 'ext_data_rw' 'Android/data'
   grep -qxF 'chown -hRP 1110123:ext_data_rw $TMP_DIR/med_empty/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 13
   grep -q 'restorecon' '$TMP_DIR/media.calls' || exit 14
 "; then
-  ok "ctx_of, own_tree (pre-existing cache/code_cache +10000/2771/chcon), and apply_media_attrs (sibling probe + restorecon fallback)"
+  ok "find_sqlite3, ctx_of, own_tree (cache + per-file SELinux types), and apply_media_attrs (sibling + cross-user RO fallback + restorecon)"
 else
-  bad "ctx_of / own_tree / apply_media_attrs check failed"
+  bad "find_sqlite3 / ctx_of / own_tree / apply_media_attrs check failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
