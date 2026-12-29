@@ -1,0 +1,82 @@
+name: Build and Release Module
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub release for current module.prop version"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run safety and contract tests
+        run: sh tests/test_safety.sh
+
+      - name: Read module metadata
+        id: meta
+        run: |
+          MOD_ID=$(sed -n 's/^id=//p' module/module.prop | head -n 1 | tr -d '\r')
+          MOD_VER=$(sed -n 's/^version=//p' module/module.prop | head -n 1 | tr -d '\r')
+          MOD_VC=$(sed -n 's/^versionCode=//p' module/module.prop | head -n 1 | tr -d '\r')
+          echo "id=$MOD_ID" >> "$GITHUB_OUTPUT"
+          echo "version=$MOD_VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$MOD_VC" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${MOD_ID}-${MOD_VER}.zip" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$MOD_VER" ]; then
+            echo "ERROR: Tag $GITHUB_REF_NAME does not match module.prop version $MOD_VER" >&2
+            exit 1
+          fi
+
+      - name: Build module zip
+        run: sh scripts/build.sh
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.id }}-${{ steps.meta.outputs.version }}
+          path: |
+            dist/${{ steps.meta.outputs.zip_name }}
+            dist/${{ steps.meta.outputs.zip_name }}.sha256
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.version }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+        run: |
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$TAG" '
+              $0 ~ "^## \\[" ver "\\]" { p=1; next }
+              p && /^## \[/ { exit }
+              p { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" --clobber
+            if [ -s "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES_FILE"
+            fi
+          else
+            if [ -s "$NOTES_FILE" ]; then
+              gh release create "$TAG" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" \
+                --title "$TAG" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" "dist/$ZIP_NAME" "dist/$ZIP_NAME.sha256" \
+                --title "$TAG" --generate-notes
+            fi
+          fi
