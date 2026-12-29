@@ -1,11 +1,12 @@
 #!/system/bin/sh
-# User App Data Sync v1.0.9
+# User App Data Sync v1.1.3
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
 MODE=sync
 RESTORE_TS=""
 PKG=""
+SRC=""
 DST=""
 
 case "${1:-}" in
@@ -20,17 +21,7 @@ case "${1:-}" in
   batch)
     MODE=batch
     shift
-    DST="${1:-}"
-    BACKUP_TARGET="${2:-1}"
-    INC_EXT="${3:-1}"
-    FIX_XML="${4:-1}"
-    COPY_PERMS="${5:-1}"
-    INC_VOLATILE="${6:-0}"
-    STOP_SRC="${7:-0}"
-    shift 7 2>/dev/null || shift $#
-    ;;
-  *)
-    PKG="${1:-}"
+    SRC="${1:-}"
     DST="${2:-}"
     BACKUP_TARGET="${3:-1}"
     INC_EXT="${4:-1}"
@@ -38,10 +29,27 @@ case "${1:-}" in
     COPY_PERMS="${6:-1}"
     INC_VOLATILE="${7:-0}"
     STOP_SRC="${8:-0}"
+    shift 8 2>/dev/null || shift $#
+    ;;
+  sync)
+    MODE=sync
+    shift
+    SRC="${1:-}"
+    DST="${2:-}"
+    PKG="${3:-}"
+    BACKUP_TARGET="${4:-1}"
+    INC_EXT="${5:-1}"
+    FIX_XML="${6:-1}"
+    COPY_PERMS="${7:-1}"
+    INC_VOLATILE="${8:-0}"
+    STOP_SRC="${9:-0}"
+    ;;
+  *)
+    echo "ERROR: Invalid mode '${1:-}'. Use: sync|batch|restore." >&2
+    exit 1
     ;;
 esac
 
-SRC=0
 TS=$(date '+%Y%m%d_%H%M%S')
 WORK="/data/adb/user_app_sync_work"
 BACKUP_DIR="/data/adb/user_app_sync_backups"
@@ -51,6 +59,14 @@ LOCK="$WORK/sync.lock"
 LOG="$WORK/sync.log"
 STATUS="$WORK/sync.status"
 IN_ITEM_SUBSHELL=0
+
+valid_uid() {
+  case "$1" in
+    0) return 0 ;;
+    ''|0*|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
 
 valid_pkg() {
   case "$1" in
@@ -174,9 +190,18 @@ assert_safe_dst_path() {
   P="$1"
   [ -n "$P" ] || fail "SAFETY ABORT: Empty path."
   valid_pkg "$PKG" || fail "SAFETY ABORT: Invalid package ($PKG)."
-  [ "$DST" -gt 0 ] 2>/dev/null || fail "SAFETY ABORT: Target User must be > 0 (User 0 is strictly read-only)."
+  valid_uid "$DST" || fail "SAFETY ABORT: Invalid Target User ($DST)."
+  if [ "$MODE" != "restore" ]; then
+    valid_uid "$SRC" || fail "SAFETY ABORT: Invalid Source User ($SRC)."
+    [ "$SRC" != "$DST" ] || fail "SAFETY ABORT: Source and Target cannot be the same user ($SRC)."
+    case "$P" in
+      "/data/user/$SRC"|"/data/user/$SRC/"*|"/data/user_de/$SRC"|"/data/user_de/$SRC/"*|"/data/media/$SRC"|"/data/media/$SRC/"*|"/storage/emulated/$SRC"|"/storage/emulated/$SRC/"*)
+        fail "SAFETY ABORT: Refusing write to read-only Source User $SRC path ($P)."
+        ;;
+    esac
+  fi
   case "$P" in
-    */0|*/0/*|/data/data/*|*/..|*/../*)
+    /data/data|/data/data/*|*/..|*/../*)
       fail "SAFETY ABORT: Refusing write on path ($P)."
       ;;
   esac
@@ -323,11 +348,14 @@ fix_links() {
     NEW=""
     case "$ABS" in
       */..|*/../*) ;;
-      "/data/data/$PKG"|"/data/data/$PKG/"*) NEW="$DST_CE${ABS#/data/data/$PKG}" ;;
-      "/data/user/0/$PKG"|"/data/user/0/$PKG/"*) NEW="$DST_CE${ABS#/data/user/0/$PKG}" ;;
-      "/data/user_de/0/$PKG"|"/data/user_de/0/$PKG/"*) NEW="$DST_DE${ABS#/data/user_de/0/$PKG}" ;;
-      "/data/media/0/Android/data/$PKG"|"/data/media/0/Android/data/$PKG/"*) NEW="$DST_EXT${ABS#/data/media/0/Android/data/$PKG}" ;;
-      /storage/emulated/0/*) NEW="/storage/emulated/$DST/${ABS#/storage/emulated/0/}" ;;
+      "/data/data/$PKG"|"/data/data/$PKG/"*)
+        [ "$SRC" = "0" ] && NEW="$DST_CE${ABS#/data/data/$PKG}"
+        [ "$DST" = "0" ] && continue
+        ;;
+      "/data/user/$SRC/$PKG"|"/data/user/$SRC/$PKG/"*) NEW="$DST_CE${ABS#/data/user/$SRC/$PKG}" ;;
+      "/data/user_de/$SRC/$PKG"|"/data/user_de/$SRC/$PKG/"*) NEW="$DST_DE${ABS#/data/user_de/$SRC/$PKG}" ;;
+      "/data/media/$SRC/Android/data/$PKG"|"/data/media/$SRC/Android/data/$PKG/"*) NEW="$DST_EXT${ABS#/data/media/$SRC/Android/data/$PKG}" ;;
+      "/storage/emulated/$SRC/"*) NEW="/storage/emulated/$DST/${ABS#/storage/emulated/$SRC/}" ;;
       "$DST_CE"|"$DST_CE/"*|"$DST_DE"|"$DST_DE/"*|"$DST_EXT"|"$DST_EXT/"*) continue ;;
       "/storage/emulated/$DST/"*|/storage/self/*|/sdcard|/sdcard/*) continue ;;
       /data/app/*|/system/*|/system_ext/*|/product/*|/vendor/*|/apex/*|/odm/*|/oem/*) continue ;;
@@ -498,16 +526,23 @@ rewrite_xml() {
     [ -f "$xml" ] && [ ! -L "$xml" ] || continue
     assert_safe_dst_path "$xml"
     head -n 5 "$xml" 2>/dev/null | grep -qE '<\?xml|<map' || continue
-    MATCHES=$(grep -nE "/data/user/0/|/data/user_de/0/|/data/data/${ESC_PKG}([/<\"&[:space:]]|$)|/storage/emulated/0([/<\"&[:space:]]|$)" "$xml" 2>/dev/null)
+    if [ "$SRC" = "0" ]; then
+      MATCH_RE="/data/user/${SRC}/|/data/user_de/${SRC}/|/data/data/${ESC_PKG}([/<\"&[:space:]]|$)|/storage/emulated/${SRC}([/<\"&[:space:]]|$)"
+      SED_EXPR="s|/data/user/${SRC}/|/data/user/${DST}/|g; s|/data/user_de/${SRC}/|/data/user_de/${DST}/|g; s|/data/data/${ESC_PKG}/|/data/user/${DST}/${PKG}/|g; s|/data/data/${ESC_PKG}\([<\"&[:space:]]\)|/data/user/${DST}/${PKG}\1|g; s|/data/data/${ESC_PKG}$|/data/user/${DST}/${PKG}|g; s|/storage/emulated/${SRC}/|/storage/emulated/${DST}/|g; s|/storage/emulated/${SRC}\([<\"&[:space:]]\)|/storage/emulated/${DST}\1|g; s|/storage/emulated/${SRC}$|/storage/emulated/${DST}|g"
+    else
+      MATCH_RE="/data/user/${SRC}/|/data/user_de/${SRC}/|/storage/emulated/${SRC}([/<\"&[:space:]]|$)"
+      SED_EXPR="s|/data/user/${SRC}/|/data/user/${DST}/|g; s|/data/user_de/${SRC}/|/data/user_de/${DST}/|g; s|/storage/emulated/${SRC}/|/storage/emulated/${DST}/|g; s|/storage/emulated/${SRC}\([<\"&[:space:]]\)|/storage/emulated/${DST}\1|g; s|/storage/emulated/${SRC}$|/storage/emulated/${DST}|g"
+    fi
+    MATCHES=$(grep -nE "$MATCH_RE" "$xml" 2>/dev/null)
     [ -n "$MATCHES" ] || continue
     log_file_only "--- XML REWRITE MATCHES IN ${xml##*/} ---"
     log_file_only "$MATCHES"
-    sed -i "s|/data/user/0/|/data/user/$DST/|g; s|/data/user_de/0/|/data/user_de/$DST/|g; s|/data/data/${ESC_PKG}/|/data/user/$DST/$PKG/|g; s|/data/data/${ESC_PKG}\([<\"&[:space:]]\)|/data/user/$DST/$PKG\1|g; s|/data/data/${ESC_PKG}$|/data/user/$DST/$PKG|g; s|/storage/emulated/0/|/storage/emulated/$DST/|g; s|/storage/emulated/0\([<\"&[:space:]]\)|/storage/emulated/$DST\1|g; s|/storage/emulated/0$|/storage/emulated/$DST|g" "$xml"
+    sed -i "$SED_EXPR" "$xml"
     chown -h "$TARGET_UID_NUM:$TARGET_UID_NUM" "$xml"
     chmod 660 "$xml"
     [ "$SE_MODE" != "Disabled" ] && chcon -h "$CTX" "$xml"
     PATCHED=$((PATCHED + 1))
-    log "Rewrote User 0 paths in Target ${xml##*/}"
+    log "Rewrote User $SRC paths -> User $DST in Target ${xml##*/}"
   done
 }
 
@@ -525,29 +560,34 @@ run_one_pkg() {
   USERS_NOW=$(pm list users 2>&1)
   DU_NOW=$(dumpsys user 2>/dev/null)
   if [ "$ITEM_MODE" = "sync" ]; then
-    check_user_unlocked "$SRC" "$USERS_NOW" "$DU_NOW" || fail "User 0 is not running/unlocked."
+    check_user_unlocked "$SRC" "$USERS_NOW" "$DU_NOW" || fail "Source User $SRC is not running/unlocked."
   fi
   check_user_unlocked "$DST" "$USERS_NOW" "$DU_NOW" || fail "Target User $DST is not unlocked. Switch to User $DST and unlock it first."
   [ -d "/data/user/$DST" ] || fail "/data/user/$DST is missing or encrypted."
 
   if [ "$ITEM_MODE" = "sync" ]; then
-    pm list packages --user 0 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in User 0."
+    pm list packages --user "$SRC" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in Source User $SRC."
   else
     pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in User $DST."
   fi
 
   PKG_DUMP=$(dumpsys package "$PKG" 2>&1)
   log_file_only "--- DUMPSYS PACKAGE SNIPPET ($PKG) ---"
-  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|User 0:|User '"$DST"':|installed=' | head -n 30)"
+  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|User '"${SRC:-0}"':|User '"$DST"':|installed=' | head -n 30)"
 
   APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
   [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
 
-  SRC_CE="/data/user/0/$PKG"
-  SRC_DE="/data/user_de/0/$PKG"
-  SRC_EXT="/data/media/0/Android/data/$PKG"
+  SRC_CE=""
+  SRC_DE=""
+  SRC_EXT=""
+  if [ "$ITEM_MODE" = "sync" ]; then
+    SRC_CE="/data/user/$SRC/$PKG"
+    SRC_DE="/data/user_de/$SRC/$PKG"
+    SRC_EXT="/data/media/$SRC/Android/data/$PKG"
+  fi
   DST_CE="/data/user/$DST/$PKG"
   DST_DE="/data/user_de/$DST/$PKG"
   DST_EXT="/data/media/$DST/Android/data/$PKG"
@@ -555,7 +595,8 @@ run_one_pkg() {
   APP_NUM=$((APP_ID - 10000))
   TARGET_UID_NUM=$((DST * 100000 + APP_ID))
   TARGET_UID_NAME="u${DST}_a${APP_NUM}"
-  SRC_SE_TYPE=$(ls -Zd "$SRC_CE" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+  SE_REF="${SRC_CE:-$DST_CE}"
+  SRC_SE_TYPE=$(ls -Zd "$SE_REF" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
   CALC_CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
 
   SE_MODE=$(getenforce 2>/dev/null || echo "Unknown")
@@ -571,18 +612,18 @@ run_one_pkg() {
   PREWIPE_CREATED=""
 
   if [ "$ITEM_MODE" = "sync" ]; then
-    log_file_only "--- PRE-SYNC USER 0 CONTENTS (READ-ONLY) ---"
+    log_file_only "--- PRE-SYNC SOURCE USER $SRC CONTENTS (READ-ONLY) ---"
     log_file_only "$(ls -laZ "$SRC_CE" 2>&1)"
     [ -d "$SRC_CE" ] || fail "Source CE directory missing: $SRC_CE"
 
     run_logged "stop target" am force-stop --user "$DST" "$PKG" || true
     if [ "$STOP_SRC" = "1" ]; then
-      run_logged "force-stop User 0 app (opted in)" am force-stop --user 0 "$PKG" || true
+      run_logged "force-stop Source User $SRC app (opted in)" am force-stop --user "$SRC" "$PKG" || true
     fi
     sleep 0.3
 
     if ! has_files "$SRC_CE" && ! has_files "$SRC_DE" && ! { [ "$INC_EXT" = "1" ] && has_files "$SRC_EXT"; }; then
-      fail "User 0 has no app data to copy for $PKG, so User $DST was not wiped."
+      fail "Source User $SRC has no app data to copy for $PKG, so User $DST was not wiped."
     fi
     if [ "$INC_EXT" = "1" ] && has_files "$SRC_EXT" && [ ! -d "/data/media/$DST/Android/data" ]; then
       fail "/data/media/$DST/Android/data is missing. Open User $DST once, then retry. App data was not touched."
@@ -646,7 +687,7 @@ run_one_pkg() {
   check_free_space $(( COPY_KB + 32768 ))
 
   if [ "$ITEM_MODE" = "sync" ]; then
-    log "Copying ~$(( COPY_KB / 1024 )) MB directly to User $DST..."
+    log "Copying ~$(( COPY_KB / 1024 )) MB from User $SRC -> User $DST..."
     apply_data copy "" "$PREWIPE_CREATED"
   else
     apply_data restore "$B" ""
@@ -656,16 +697,16 @@ run_one_pkg() {
     PATCHED=0
     rewrite_xml "$DST_CE"
     rewrite_xml "$DST_DE"
-    [ "$PATCHED" -eq 0 ] && log "No hardcoded XML user paths found."
+    [ "$PATCHED" -eq 0 ] && log "No hardcoded User $SRC XML paths found."
   fi
 
   if [ "$ITEM_MODE" = "restore" ]; then
     restore_saved_perms "${B}.perms"
   elif [ "$COPY_PERMS" = "1" ]; then
-    log "Mirroring runtime permissions to User $DST..."
+    log "Mirroring runtime permissions from User $SRC to User $DST..."
     GRANTED_COUNT=0
-    PERMS=$(printf '%s\n' "$PKG_DUMP" | awk '
-      $0 ~ "^[[:space:]]*User 0:" { in_u=1; next }
+    PERMS=$(printf '%s\n' "$PKG_DUMP" | awk -v u="User $SRC:" '
+      $0 ~ "^[[:space:]]*" u { in_u=1; next }
       in_u && /^[[:space:]]*User [0-9]+:/ { exit }
       in_u && /runtime permissions:/ { in_p=1; next }
       in_u && in_p && /^[[:space:]]*(install permissions|gids|sharedUser|overlay|Queries|declared permissions|requested permissions):/ { in_p=0; next }
@@ -682,8 +723,8 @@ run_one_pkg() {
       fi
     done
     for op in MANAGE_EXTERNAL_STORAGE REQUEST_INSTALL_PACKAGES; do
-      OP_SRC=$(appops get --user 0 "$PKG" "$op" 2>&1)
-      log_file_only "  AppOp User 0 $op: $OP_SRC"
+      OP_SRC=$(appops get --user "$SRC" "$PKG" "$op" 2>&1)
+      log_file_only "  AppOp User $SRC $op: $OP_SRC"
       if printf '%s\n' "$OP_SRC" | grep -qw 'allow'; then
         appops set --user "$DST" "$PKG" "$op" allow >/dev/null 2>&1 && log "Granted AppOp $op to User $DST"
       fi
@@ -706,7 +747,7 @@ run_one_pkg() {
 
 log "=== DEBUG ${MODE} LOG: $(date '+%Y-%m-%d %H:%M:%S') ==="
 log "Log file: $RUN_LOG"
-log "Args: MODE=$MODE PKG=${PKG:-batch($#)} DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS"
+log "Args: MODE=$MODE PKG=${PKG:-batch($#)} SRC=$SRC DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS"
 log_file_only "--- ENV SNAPSHOT ---"
 log_file_only "id: $(id 2>&1)"
 log_file_only "uname: $(uname -a 2>&1)"
@@ -714,9 +755,11 @@ log_file_only "device: $(getprop ro.product.model) | Android $(getprop ro.build.
 log_file_only "selinux: $(getenforce 2>&1)"
 log_file_only "PATH: $PATH"
 
-case "$DST" in
-  ''|0*|*[!0-9]*) fail "SAFETY ABORT: Target must be a user ID above 0 (got '$DST'). User 0 is strictly read-only." ;;
-esac
+valid_uid "$DST" || fail "SAFETY ABORT: Target must be a valid Android user ID (got '$DST')."
+if [ "$MODE" != "restore" ]; then
+  valid_uid "$SRC" || fail "SAFETY ABORT: Source must be a valid Android user ID (got '$SRC')."
+  [ "$SRC" != "$DST" ] || fail "SAFETY ABORT: Source User $SRC and Target User $DST cannot be the same. Source is strictly read-only."
+fi
 
 USERS_OUT=$(pm list users 2>&1)
 DU_OUT=$(dumpsys user 2>/dev/null)
@@ -728,7 +771,7 @@ if [ "$MODE" = "batch" ]; then
   for p in "$@"; do
     valid_pkg "$p" || fail "Invalid package name in batch: $p"
   done
-  check_user_unlocked "$SRC" "$USERS_OUT" "$DU_OUT" || fail "User 0 is not running/unlocked."
+  check_user_unlocked "$SRC" "$USERS_OUT" "$DU_OUT" || fail "Source User $SRC is not running/unlocked."
   check_user_unlocked "$DST" "$USERS_OUT" "$DU_OUT" || fail "Target User $DST is not unlocked. Switch to User $DST and unlock it first."
 
   TOTAL=$#
@@ -737,7 +780,7 @@ if [ "$MODE" = "batch" ]; then
   FAIL_CNT=0
   FAILED_LIST=""
 
-  log "Starting batch sync of $TOTAL app(s) -> User $DST (User 0 stays read-only)."
+  log "Starting batch sync of $TOTAL app(s): User $SRC (RO) -> User $DST."
   for p in "$@"; do
     IDX=$((IDX + 1))
     log "=== [$IDX/$TOTAL] Syncing $p ==="
@@ -769,9 +812,9 @@ else
   if [ "$MODE" = "restore" ]; then
     log "Restore complete for $PKG in User $DST."
   elif [ "$STOP_SRC" = "1" ]; then
-    log "Sync complete. User 0 files were only read (the app was force-stopped there, as you chose)."
+    log "Sync complete. Source User $SRC files were only read (the app was force-stopped there, as you chose)."
   else
-    log "Sync complete! User 0 was only read; you may now launch $PKG on User $DST."
+    log "Sync complete! Source User $SRC was only read; you may now launch $PKG on User $DST."
   fi
   echo "DONE" > "$STATUS"
 fi

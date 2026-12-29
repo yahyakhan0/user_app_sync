@@ -1,0 +1,177 @@
+#!/usr/bin/env sh
+# Automated safety & correctness tests for user_app_sync scripts.
+set -eu
+
+REPO_ROOT=$(cd "${0%/*}/.." && pwd)
+SYNC_SH="$REPO_ROOT/module/scripts/sync.sh"
+INSPECT_SH="$REPO_ROOT/module/scripts/inspect.sh"
+
+PASS=0
+FAIL=0
+
+ok() { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1" >&2; }
+
+echo "=== 1. Shell syntax checks ==="
+for f in "$REPO_ROOT"/module/*.sh "$REPO_ROOT"/module/scripts/*.sh; do
+  if sh -n "$f"; then ok "sh -n ${f#$REPO_ROOT/}"; else bad "sh -n ${f#$REPO_ROOT/}"; fi
+done
+
+echo "=== 2. Extract and test sync.sh helpers ==="
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Extract only helper function definitions from sync.sh (skip top-level setup code).
+awk '
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|rewrite_xml|fix_links)\(\)/ { cap=1 }
+  cap { print }
+  cap && /^\}/ { cap=0 }
+' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
+
+cat > "$TMP_DIR/driver.sh" <<EOF
+#!/usr/bin/env sh
+set -u
+LOG_BUF=""
+log() { LOG_BUF="\$LOG_BUF \$1"; }
+log_file_only() { :; }
+fail() { echo "FAIL:\$1"; exit 42; }
+SE_MODE="Disabled"
+TARGET_UID_NUM=1110123
+CALC_CTX="u:object_r:app_data_file:s0:c1,c2,c3,c4"
+ctx_of() { echo "\$CALC_CTX"; }
+. "$TMP_DIR/helpers.sh"
+
+# Test valid_uid
+for u in 0 1 10 11 999; do
+  valid_uid "\$u" || { echo "valid_uid failed for \$u"; exit 1; }
+done
+for u in "" 00 01 010 -1 abc "10 11"; do
+  if valid_uid "\$u"; then echo "valid_uid accepted bad \$u"; exit 1; fi
+done
+
+# Test assert_safe_dst_path across dynamic pairs
+PKG="com.example.app"
+MODE="sync"
+
+# Valid: 0 -> 11
+SRC=0; DST=11
+(assert_safe_dst_path "/data/user/11/\$PKG") || exit 1
+(assert_safe_dst_path "/data/user_de/11/\$PKG/files") || exit 1
+(assert_safe_dst_path "/data/media/11/Android/data/\$PKG") || exit 1
+
+# Valid: 10 -> 11
+SRC=10; DST=11
+(assert_safe_dst_path "/data/user/11/\$PKG") || exit 1
+
+# Valid: 11 -> 0 (source 11 read-only, target 0)
+SRC=11; DST=0
+(assert_safe_dst_path "/data/user/0/\$PKG") || exit 1
+
+# Must reject: writing to SRC (0, 10, 11)
+SRC=0; DST=11
+(assert_safe_dst_path "/data/user/0/\$PKG") >/dev/null 2>&1 && exit 2
+(assert_safe_dst_path "/data/user_de/0/\$PKG") >/dev/null 2>&1 && exit 2
+(assert_safe_dst_path "/data/media/0/Android/data/\$PKG") >/dev/null 2>&1 && exit 2
+(assert_safe_dst_path "/data/data/\$PKG") >/dev/null 2>&1 && exit 2
+
+SRC=10; DST=11
+(assert_safe_dst_path "/data/user/10/\$PKG") >/dev/null 2>&1 && exit 3
+(assert_safe_dst_path "/data/user_de/10/\$PKG") >/dev/null 2>&1 && exit 3
+(assert_safe_dst_path "/data/media/10/Android/data/\$PKG") >/dev/null 2>&1 && exit 3
+(assert_safe_dst_path "/data/user/10/\$PKG/../11/\$PKG") >/dev/null 2>&1 && exit 3
+
+# Must reject: SRC == DST
+SRC=11; DST=11
+(assert_safe_dst_path "/data/user/11/\$PKG") >/dev/null 2>&1 && exit 4
+
+# Must reject: wrong target user
+SRC=10; DST=11
+(assert_safe_dst_path "/data/user/12/\$PKG") >/dev/null 2>&1 && exit 5
+
+# Must reject: /data/data alias even when DST=0
+SRC=10; DST=0
+(assert_safe_dst_path "/data/data/\$PKG") >/dev/null 2>&1 && exit 6
+
+echo "HELPERS_OK"
+EOF
+
+if OUT=$(sh "$TMP_DIR/driver.sh" 2>&1) && echo "$OUT" | grep -q "HELPERS_OK"; then
+  ok "valid_uid & assert_safe_dst_path (0->11, 10->11, 11->0, RO guards, traversal)"
+else
+  bad "helper test failed: $OUT"
+fi
+
+echo "=== 3. Test XML rewrite logic (10 -> 11 and 0 -> 12) ==="
+mkdir -p "$TMP_DIR/xmltest/shared_prefs"
+cat > "$TMP_DIR/xmltest/shared_prefs/prefs.xml" <<'XEOF'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+  <string name="db">/data/user/10/com.example.app/databases/main.db</string>
+  <string name="de">/data/user_de/10/com.example.app/files/key</string>
+  <string name="ext">/storage/emulated/10/Android/data/com.example.app/files</string>
+  <string name="other">/storage/emulated/10</string>
+</map>
+XEOF
+
+sh -c "
+  PKG='com.example.app'; SRC=10; DST=11; PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1110123
+  . '$TMP_DIR/helpers.sh'
+  log() { :; }; log_file_only() { :; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'x'; }
+  chown() { :; }; chmod() { :; }; chcon() { :; }
+  rewrite_xml '$TMP_DIR/xmltest'
+  [ \"\$PATCHED\" -eq 1 ] || exit 1
+"
+if grep -q '/data/user/11/com.example.app/databases/main.db' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
+  && grep -q '/data/user_de/11/com.example.app/files/key' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
+  && grep -q '/storage/emulated/11/Android/data/com.example.app/files' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
+  && grep -q '>/storage/emulated/11<' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
+  && ! grep -q '/10' "$TMP_DIR/xmltest/shared_prefs/prefs.xml"; then
+  ok "rewrite_xml dynamically rewrites User 10 -> User 11"
+else
+  bad "rewrite_xml failed for User 10 -> User 11"
+  cat "$TMP_DIR/xmltest/shared_prefs/prefs.xml"
+fi
+
+mkdir -p "$TMP_DIR/linktest"
+ln -s "/data/user/10/com.example.app/files/a" "$TMP_DIR/linktest/l1"
+ln -s "/storage/emulated/10/Downloads/b" "$TMP_DIR/linktest/l2"
+ln -s "/etc/passwd" "$TMP_DIR/linktest/badlink"
+sh -c "
+  PKG='com.example.app'; SRC=10; DST=12
+  DST_CE='/data/user/12/com.example.app'
+  DST_DE='/data/user_de/12/com.example.app'
+  DST_EXT='/data/media/12/Android/data/com.example.app'
+  . '$TMP_DIR/helpers.sh'
+  log() { :; }; assert_safe_dst_path() { :; }
+  fix_links '$TMP_DIR/linktest'
+"
+if [ "$(readlink "$TMP_DIR/linktest/l1")" = "/data/user/12/com.example.app/files/a" ] \
+  && [ "$(readlink "$TMP_DIR/linktest/l2")" = "/storage/emulated/12/Downloads/b" ] \
+  && [ ! -L "$TMP_DIR/linktest/badlink" ]; then
+  ok "fix_links repoints User 10 -> User 12 and removes escaping symlinks"
+else
+  bad "fix_links failed"
+fi
+
+echo "=== 4. Test WebUI inline JS syntax ==="
+python3 - <<PYEOF "$REPO_ROOT/module/webroot/index.html" "$TMP_DIR/webui.js"
+import re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+scripts = re.findall(r"<script(?:\s+[^>]*)?>(.*?)</script>", html, flags=re.S|re.I)
+# Combine inline scripts (skip empty src tags)
+code = "\n;\n".join(s for s in scripts if s.strip())
+open(sys.argv[2], "w", encoding="utf-8").write(code)
+PYEOF
+if node --check "$TMP_DIR/webui.js"; then
+  ok "node --check module/webroot/index.html inline JS"
+else
+  bad "node --check module/webroot/index.html inline JS"
+fi
+if node --check "$REPO_ROOT/module/webroot/liquid.js"; then
+  ok "node --check module/webroot/liquid.js"
+else
+  bad "node --check module/webroot/liquid.js"
+fi
+
+echo "=== Summary: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]

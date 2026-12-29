@@ -1,6 +1,6 @@
 id=user_app_sync
 name=User App Data Sync
-version=v1.1.2
-versionCode=112
+version=v1.1.3
+versionCode=113
 author=Local
-description=Hardened User 0 read-only sync/clone & pre-wipe restore with self-contained Miuix WebUI and hot-install support.
+description=Modular multi-user read-only sync/clone & pre-wipe restore with dynamic source/target users, self-contained Miuix WebUI, and hot-install support.

@@ -51,26 +51,27 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">User 0 stays strictly read-only · v1.0.9</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.3</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
       </div>
 
-      <div class="m-small-title"><span>Target &amp; Application</span></div>
+      <div class="m-small-title"><span>Source, Target &amp; Application</span></div>
       <section class="m-card">
-        <div class="m-row">
+        <div id="srcRow" class="m-row tap" onclick="openSourceDropdown()">
           <div class="m-row-main">
             <div class="m-row-title">Source user</div>
-            <div class="m-row-summary">Strictly read-only (never modified)</div>
+            <div id="srcSub" class="m-row-summary">Strictly read-only (never modified)</div>
           </div>
           <div class="m-row-end val">
-            <span id="srcLabel">User 0</span>
+            <span id="srcLabel">Select</span>
             <span class="m-tag">RO</span>
+            <svg class="m-chev" viewBox="0 0 24 24"><polyline points="7 15 12 20 17 15"/><polyline points="7 9 12 4 17 9"/></svg>
           </div>
         </div>
 
-        <div id="dstRow" class="m-row tap" onclick="openUserDropdown()">
+        <div id="dstRow" class="m-row tap" onclick="openTargetDropdown()">
           <div class="m-row-main">
             <div class="m-row-title">Target user</div>
             <div id="dstSub" class="m-row-summary">Cleared and replaced on sync</div>
@@ -84,7 +85,7 @@
         <div class="m-row tap" onclick="switchTab('apps')">
           <div class="m-row-main">
             <div class="m-row-title">Application</div>
-            <div id="pickedAppSummary" class="m-row-summary">Tap to choose app(s) from User 0</div>
+            <div id="pickedAppSummary" class="m-row-summary">Tap to choose app(s) from source user</div>
           </div>
           <div class="m-row-end val">
             <span id="pickedAppBadge">Browse</span>
@@ -117,14 +118,14 @@
         <span id="runStateLabel" style="font-weight:600;">Idle</span>
       </div>
       <section class="m-card m-card-pad">
-        <pre id="logBox" class="m-console">Ready. User 0 stays strictly read-only.</pre>
+        <pre id="logBox" class="m-console">Ready. Source user stays strictly read-only.</pre>
       </section>
 
       <div class="m-small-title"><span>Source &amp; Backup</span></div>
       <section class="m-card">
         <div class="m-row">
           <div class="m-row-main">
-            <div class="m-row-title">Stop User 0 app before reading</div>
+            <div id="optStopSrcTitle" class="m-row-title">Stop source app before reading</div>
             <div class="m-row-summary">Off keeps notifications; on for a clean database copy</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optStopSrc" /><span class="m-slider"></span></label>
@@ -149,7 +150,7 @@
         </div>
         <div class="m-row">
           <div class="m-row-main">
-            <div class="m-row-title">Rewrite User 0 paths in XML</div>
+            <div id="optFixXmlTitle" class="m-row-title">Rewrite source paths in XML</div>
             <div class="m-row-summary">Updates hardcoded paths in shared_prefs</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optFixXml" checked /><span class="m-slider"></span></label>
@@ -182,7 +183,7 @@
       </div>
 
       <div class="m-chips">
-        <button id="chip-u0" class="m-chip active" onclick="setAppFilter('u0')">User 0</button>
+        <button id="chip-src" class="m-chip active" onclick="setAppFilter('src')">Source</button>
         <button id="chip-dst" class="m-chip" onclick="setAppFilter('dst')">Target</button>
         <button id="chip-new" class="m-chip" onclick="setAppFilter('new')">Missing</button>
       </div>
@@ -198,7 +199,7 @@
       </section>
 
       <div class="m-small-title">
-        <span id="appsListTitle">User 0 Applications (0)</span>
+        <span id="appsListTitle">Source Applications (0)</span>
         <div id="appsHeaderActions" style="display:flex; gap:6px; align-items:center;">
           <button class="m-btn sec sm" onclick="toggleMultiMode(true)">Select</button>
         </div>
@@ -284,7 +285,7 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], dstUser = "", apps = [], selectedPkgs = [], multiMode = false, appFilter = "u0", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.3", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
 
@@ -507,9 +508,53 @@ function showConfirmModal(title, body, okText, isDanger) {
   });
 }
 
-function openUserDropdown() {
-  const targets = users.filter(u => u.id !== "0");
-  if (!targets.length) { toast("No secondary user found"); return; }
+function openSourceDropdown() {
+  if (!users.length) { toast("No Android users found"); return; }
+  const rowRect = document.getElementById("srcRow").getBoundingClientRect();
+  const menu = document.getElementById("ddMenu");
+  menu.innerHTML = "";
+  users.forEach(u => {
+    const item = document.createElement("div");
+    item.className = "m-dd-item" + (u.id === srcUser ? " sel" : "");
+    item.innerHTML = `
+      <div>
+        <div>User ${escapeHtml(u.id)} &middot; ${escapeHtml(u.name)}</div>
+        <div style="font-size:11.5px;opacity:.7;">Read-only &middot; ${u.running ? "Unlocked" : "Locked"}</div>
+      </div>
+      ${u.id === srcUser ? '<svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1155 303Q1162 294 1160.5 283Q1159 272 1150 265L1122 242Q1113 235 1102 236.5Q1091 238 1084 247L532 956Q530 959 527 959Q524 959 522 956L241 602Q234 594 223 592.5Q212 591 203 598L175 621Q166 628 164.5 639Q163 650 170 658L486 1054Q496 1067 510.5 1072Q525 1077 539.5 1073Q554 1069 563 1057Z"/></svg>' : ""}
+    `;
+    item.onclick = async () => {
+      closeDropdown();
+      if (srcUser !== u.id) {
+        srcUser = u.id;
+        localStorage.setItem("uas_src_user", srcUser);
+        if (dstUser === srcUser) {
+          const alt = users.find(x => x.id !== srcUser);
+          dstUser = alt ? alt.id : "";
+          localStorage.setItem("uas_dst_user", dstUser);
+        }
+        selectedPkgs = [];
+        multiMode = false;
+        batchInspect = [];
+        blockedSysUid = false;
+        lastInspectedKey = "";
+        document.getElementById("infoCard").style.display = "none";
+        updateUserUI();
+        await loadApps();
+      }
+    };
+    menu.appendChild(item);
+  });
+  menu.style.right = "16px";
+  menu.style.top = (rowRect.bottom + 4) + "px";
+  document.getElementById("ddBg").classList.add("open");
+  const mh = menu.offsetHeight || 180;
+  menu.style.top = Math.max(16, Math.min(rowRect.bottom + 4, window.innerHeight - mh - 24)) + "px";
+}
+
+function openTargetDropdown() {
+  const targets = users.filter(u => u.id !== srcUser);
+  if (!targets.length) { toast("No other user available as target"); return; }
   const rowRect = document.getElementById("dstRow").getBoundingClientRect();
   const menu = document.getElementById("ddMenu");
   menu.innerHTML = "";
@@ -519,7 +564,7 @@ function openUserDropdown() {
     item.innerHTML = `
       <div>
         <div>User ${escapeHtml(u.id)} &middot; ${escapeHtml(u.name)}</div>
-        <div style="font-size:11.5px;opacity:.7;">${u.running ? "Unlocked" : "Locked"}</div>
+        <div style="font-size:11.5px;opacity:.7;">${u.id === "0" ? "Owner user &middot; " : ""}${u.running ? "Unlocked" : "Locked"}</div>
       </div>
       ${u.id === dstUser ? '<svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M1155 303Q1162 294 1160.5 283Q1159 272 1150 265L1122 242Q1113 235 1102 236.5Q1091 238 1084 247L532 956Q530 959 527 959Q524 959 522 956L241 602Q234 594 223 592.5Q212 591 203 598L175 621Q166 628 164.5 639Q163 650 170 658L486 1054Q496 1067 510.5 1072Q525 1077 539.5 1073Q554 1069 563 1057Z"/></svg>' : ""}
     `;
@@ -527,6 +572,7 @@ function openUserDropdown() {
       closeDropdown();
       if (dstUser !== u.id) {
         dstUser = u.id;
+        localStorage.setItem("uas_dst_user", dstUser);
         selectedPkgs = [];
         multiMode = false;
         batchInspect = [];
@@ -582,9 +628,22 @@ function closeModal(val) {
   if (modalResolve) { const fn = modalResolve; modalResolve = null; fn(val); }
 }
 
+async function loadVersion() {
+  try {
+    const res = await ksuExec(`sh ${sq(INSPECT)} version`);
+    if (res.errno === 0) {
+      const m = res.stdout.match(/^version=(.+)$/m);
+      if (m && m[1].trim()) {
+        modVersion = m[1].trim();
+        updateHeroCard();
+      }
+    }
+  } catch(_) {}
+}
+
 async function initAll() {
   try {
-    await loadUsers();
+    await Promise.all([loadVersion(), loadUsers()]);
     await Promise.all([loadApps(), loadBackups(), loadLogs(), pollStatusOnce()]);
   } catch (err) {
     logJs(`initAll_ERR ${err && err.message ? err.message : err}`);
@@ -604,29 +663,49 @@ async function loadUsers() {
     return { id, name, running: running === "1" };
   });
 
-  const u0 = users.find(u => u.id === "0");
-  document.getElementById("srcLabel").textContent = u0 ? `User 0 · ${u0.name}` : "User 0";
+  if (!srcUser || !users.some(u => u.id === srcUser)) {
+    const owner = users.find(u => u.id === "0");
+    srcUser = owner ? owner.id : (users[0]?.id || "");
+    if (srcUser) localStorage.setItem("uas_src_user", srcUser);
+  }
 
-  const targets = users.filter(u => u.id !== "0");
-  if (!dstUser || !targets.some(u => u.id === dstUser)) {
-    const u10 = targets.find(u => u.id === "10");
-    dstUser = u10 ? "10" : (targets[0]?.id || "");
+  const targets = users.filter(u => u.id !== srcUser);
+  if (!dstUser || dstUser === srcUser || !targets.some(u => u.id === dstUser)) {
+    dstUser = targets[0]?.id || "";
+    localStorage.setItem("uas_dst_user", dstUser);
   }
   updateUserUI();
 }
 
 function updateUserUI() {
+  const sU = users.find(u => u.id === srcUser);
   const dU = users.find(u => u.id === dstUser);
+  const sLbl = document.getElementById("srcLabel");
+  const sSub = document.getElementById("srcSub");
   const lbl = document.getElementById("dstLabel");
   const sub = document.getElementById("dstSub");
 
+  if (!srcUser || !sU) {
+    sLbl.textContent = "None";
+    sSub.textContent = "No source user available";
+  } else {
+    sLbl.textContent = `User ${sU.id} · ${sU.name}`;
+    sSub.textContent = sU.running ? "Read-only · unlocked (never modified)" : "Read-only · locked (unlock before sync)";
+  }
+
   if (!dstUser || !dU) {
     lbl.textContent = "None";
-    sub.textContent = "Create a secondary user in Android Settings";
+    sub.textContent = "Create another user in Android Settings";
   } else {
     lbl.textContent = `User ${dU.id} · ${dU.name}`;
     sub.textContent = dU.running ? "Unlocked · existing app data replaced on sync" : "Locked · switch to this user and unlock once";
   }
+
+  const stopTitle = document.getElementById("optStopSrcTitle");
+  if (stopTitle) stopTitle.textContent = srcUser ? `Stop User ${srcUser} app before reading` : "Stop source app before reading";
+  const xmlTitle = document.getElementById("optFixXmlTitle");
+  if (xmlTitle) xmlTitle.textContent = srcUser ? `Rewrite User ${srcUser} paths in XML` : "Rewrite source paths in XML";
+
   updateChipLabels();
   updatePickedAppSummary();
   updateHeroCard();
@@ -634,9 +713,10 @@ function updateUserUI() {
 }
 
 function updateChipLabels() {
+  const s = srcUser || "?";
   const n = dstUser || "?";
   const count = fn => apps.filter(fn).length;
-  document.getElementById("chip-u0").textContent = `User 0 (${count(a => a.inSrc)})`;
+  document.getElementById("chip-src").textContent = `User ${s} (${count(a => a.inSrc)})`;
   document.getElementById("chip-dst").textContent = `User ${n} (${count(a => a.inDst)})`;
   document.getElementById("chip-new").textContent = `Not in ${n} (${count(a => a.inSrc && !a.inDst)})`;
 }
@@ -646,6 +726,7 @@ function updateHeroCard() {
   const title = document.getElementById("heroTitle");
   const sub = document.getElementById("heroSub");
   const wm = document.getElementById("heroWatermark");
+  const sU = users.find(u => u.id === srcUser);
   const dU = users.find(u => u.id === dstUser);
 
   card.className = "m-status-card";
@@ -657,19 +738,29 @@ function updateHeroCard() {
     card.classList.add("run");
     title.textContent = "Syncing in Progress";
     sub.textContent = selectedPkgs.length > 1
-      ? `Cloning ${selectedPkgs.length} apps to User ${dstUser}...`
+      ? `Cloning ${selectedPkgs.length} apps from User ${srcUser} → User ${dstUser}...`
       : selectedPkgs.length === 1
-        ? `Cloning ${selectedPkgs[0]} to User ${dstUser}...`
+        ? `Cloning ${selectedPkgs[0]} from User ${srcUser} → User ${dstUser}...`
         : "Job is currently running...";
     wm.innerHTML = icoRun;
+  } else if (!srcUser || !sU) {
+    card.classList.add("err");
+    title.textContent = "No Source User";
+    sub.textContent = "Could not detect Android users.";
+    wm.innerHTML = icoWarn;
   } else if (!dstUser || !dU) {
     card.classList.add("err");
     title.textContent = "No Target User";
-    sub.textContent = "No secondary user found. User 0 cannot be targeted.";
+    sub.textContent = `Source User ${sU.id} cannot target itself. Create another user.`;
+    wm.innerHTML = icoWarn;
+  } else if (!sU.running) {
+    card.classList.add("warn");
+    title.textContent = `Source User ${sU.id} Locked`;
+    sub.textContent = `Switch to User ${sU.id} and unlock it once before syncing.`;
     wm.innerHTML = icoWarn;
   } else if (!dU.running) {
     card.classList.add("warn");
-    title.textContent = `User ${dU.id} is Locked`;
+    title.textContent = `Target User ${dU.id} Locked`;
     sub.textContent = `Switch to User ${dU.id} and unlock it once before syncing.`;
     wm.innerHTML = icoWarn;
   } else if (runState === "FAILED") {
@@ -679,11 +770,11 @@ function updateHeroCard() {
     wm.innerHTML = icoWarn;
   } else if (runState === "DONE") {
     title.textContent = "Completed";
-    sub.textContent = `User 0 stayed read-only · User ${dU.id} updated cleanly.`;
+    sub.textContent = `User ${sU.id} stayed read-only · User ${dU.id} updated cleanly.`;
     wm.innerHTML = icoOk;
   } else {
-    title.textContent = "Working";
-    sub.textContent = `User 0 strictly read-only · Target User ${dU.id} unlocked · v1.0.9`;
+    title.textContent = "Ready";
+    sub.textContent = `User ${sU.id} (RO) → User ${dU.id} · ${modVersion}`;
     wm.innerHTML = icoOk;
   }
 }
@@ -692,7 +783,7 @@ function updatePickedAppSummary() {
   const sum = document.getElementById("pickedAppSummary");
   const badge = document.getElementById("pickedAppBadge");
   if (!selectedPkgs.length) {
-    sum.textContent = "Tap to choose app(s) from User 0";
+    sum.textContent = srcUser ? `Tap to choose app(s) from User ${srcUser}` : "Tap to choose app(s)";
     badge.textContent = apps.length ? `${apps.filter(a => a.inSrc).length} apps` : "Browse";
   } else if (selectedPkgs.length === 1) {
     const pkg = selectedPkgs[0];
@@ -713,10 +804,10 @@ function updatePickedAppSummary() {
 let appsSeq = 0;
 async function loadApps() {
   const seq = ++appsSeq;
-  if (!dstUser) { apps = []; updateChipLabels(); renderApps(); return; }
+  if (!srcUser) { apps = []; updateChipLabels(); renderApps(); return; }
   const sys = document.getElementById("incSys").checked ? "1" : "0";
   document.getElementById("pkgList").innerHTML = '<section class="m-card m-card-pad"><div class="m-row-summary">Loading packages...</div></section>';
-  const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(dstUser)} ${sq(sys)}`);
+  const res = await ksuExec(`sh ${sq(INSPECT)} packages ${sq(srcUser)} ${sq(dstUser || "-")} ${sq(sys)}`);
   if (seq !== appsSeq) return;
   if (res.errno !== 0) {
     apps = [];
@@ -765,7 +856,7 @@ async function loadApps() {
 
 function setAppFilter(f) {
   appFilter = f;
-  ["u0", "dst", "new"].forEach(k => document.getElementById("chip-" + k).classList.toggle("active", k === f));
+  ["src", "dst", "new"].forEach(k => document.getElementById("chip-" + k).classList.toggle("active", k === f));
   renderApps();
 }
 
@@ -779,7 +870,7 @@ function getFilteredApps() {
   const q = input.value.trim().toLowerCase();
   document.getElementById("clearSearchBtn").style.display = q ? "inline-flex" : "none";
   return apps.filter(a => {
-    if (appFilter === "u0" && !a.inSrc) return false;
+    if (appFilter === "src" && !a.inSrc) return false;
     if (appFilter === "dst" && !a.inDst) return false;
     if (appFilter === "new" && (!a.inSrc || a.inDst)) return false;
     return !q || a.pkg.toLowerCase().includes(q) || a.label.toLowerCase().includes(q);
@@ -949,7 +1040,7 @@ function renderApps() {
         return;
       }
       if (!a.inSrc) {
-        toast(`Only in User ${dstUser}: nothing to copy from User 0`);
+        toast(`Only in User ${dstUser}: nothing to copy from User ${srcUser}`);
         return;
       }
       if (multiMode) {
@@ -986,14 +1077,14 @@ function syncSelectionView() {
     updateSyncBtn();
     return;
   }
-  const key = dstUser + ":" + selectedPkgs.join(",");
+  const key = srcUser + ">" + dstUser + ":" + selectedPkgs.join(",");
   if (lastInspectedKey !== key) {
     inspectSelection(false);
   }
 }
 
 async function inspectSelection(force) {
-  if (!selectedPkgs.length || !dstUser) {
+  if (!selectedPkgs.length || !srcUser || !dstUser) {
     document.getElementById("infoCard").style.display = "none";
     blockedSysUid = false;
     batchInspect = [];
@@ -1001,7 +1092,7 @@ async function inspectSelection(force) {
     updateSyncBtn();
     return;
   }
-  const key = dstUser + ":" + selectedPkgs.join(",");
+  const key = srcUser + ">" + dstUser + ":" + selectedPkgs.join(",");
   if (!force && lastInspectedKey === key) return;
   lastInspectedKey = key;
 
@@ -1217,32 +1308,38 @@ function removeBlockedFromSelection() {
 
 function updateSyncBtn() {
   const btn = document.getElementById("syncBtn");
+  const sU = users.find(u => u.id === srcUser);
   const dU = users.find(u => u.id === dstUser);
   const running = runState === "RUNNING";
-  if (!selectedPkgs.length || !dstUser || dstUser === "0" || !dU || !dU.running || blockedSysUid || running) {
+  if (!selectedPkgs.length || !srcUser || !dstUser || srcUser === dstUser || !sU || !dU || !sU.running || !dU.running || blockedSysUid || running) {
     btn.disabled = true;
     btn.textContent = running ? "Sync Running..."
       : blockedSysUid ? "Blocked (System UID)"
       : !selectedPkgs.length ? "Select an App"
-      : (!dU ? "No Target User" : `Unlock User ${dU.id} First`);
+      : (!sU ? "No Source User"
+      : (!dU ? "No Target User"
+      : (!sU.running ? `Unlock User ${sU.id} First` : `Unlock User ${dU.id} First`)));
   } else if (selectedPkgs.length > 1) {
     btn.disabled = false;
-    btn.textContent = `Copy User 0 → User ${dstUser} (${selectedPkgs.length} apps)`;
+    btn.textContent = `Copy User ${srcUser} → User ${dstUser} (${selectedPkgs.length} apps)`;
   } else {
     btn.disabled = false;
-    btn.textContent = `Copy User 0 → User ${dstUser}`;
+    btn.textContent = `Copy User ${srcUser} → User ${dstUser}`;
   }
 }
 
+function validUidJs(u) { return u === "0" || /^[1-9][0-9]*$/.test(u); }
+
 async function startSync() {
-  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !/^[1-9][0-9]*$/.test(dstUser) || blockedSysUid) return;
+  if (!selectedPkgs.length || selectedPkgs.some(p => !validPkg(p)) || !validUidJs(srcUser) || !validUidJs(dstUser) || srcUser === dstUser || blockedSysUid) return;
   const bakTarget = document.getElementById("optBakTarget").checked;
   const isBatch = selectedPkgs.length > 1;
+  const ownerWarn = dstUser === "0" ? "\n\nCAUTION: Target is User 0 (primary owner account)." : "";
   const body = isBatch
-    ? `User 0 stays untouched.\n\nPackages: ${selectedPkgs.length} selected apps\nTarget: User ${dstUser} (each app's existing data will be cleared and replaced${bakTarget ? " after creating its restore point" : ""}).`
-    : `User 0 stays untouched.\n\nPackage: ${selectedPkgs[0]}\nTarget: User ${dstUser} (existing data will be cleared and replaced${bakTarget ? " after creating a restore point" : ""}).`;
+    ? `Source User ${srcUser} stays strictly read-only.\n\nPackages: ${selectedPkgs.length} selected apps\nTarget: User ${dstUser} (each app's existing data will be cleared and replaced${bakTarget ? " after creating its restore point" : ""}).${ownerWarn}`
+    : `Source User ${srcUser} stays strictly read-only.\n\nPackage: ${selectedPkgs[0]}\nTarget: User ${dstUser} (existing data will be cleared and replaced${bakTarget ? " after creating a restore point" : ""}).${ownerWarn}`;
 
-  const ok = await showConfirmModal("Sync app data?", body, `Sync to User ${dstUser}`, false);
+  const ok = await showConfirmModal("Sync app data?", body, `Sync to User ${dstUser}`, dstUser === "0");
   if (!ok) return;
 
   const prep = await ksuExec(`sh ${sq(INSPECT)} prep_job`);
@@ -1266,12 +1363,12 @@ async function startSync() {
   updateSyncBtn();
 
   if (isBatch) {
-    logJs(`START_BATCH count=${selectedPkgs.length} dst=${dstUser}`);
+    logJs(`START_BATCH count=${selectedPkgs.length} src=${srcUser} dst=${dstUser}`);
     const pkgArgs = selectedPkgs.map(sq).join(" ");
-    await ksuExec(`sh ${sq(SYNC_SH)} batch ${sq(dstUser)} ${flags.join(" ")} ${pkgArgs} >/dev/null 2>&1 &`);
+    await ksuExec(`sh ${sq(SYNC_SH)} batch ${sq(srcUser)} ${sq(dstUser)} ${flags.join(" ")} ${pkgArgs} >/dev/null 2>&1 &`);
   } else {
-    logJs(`START_SYNC pkg=${selectedPkgs[0]} dst=${dstUser}`);
-    await ksuExec(`sh ${sq(SYNC_SH)} ${sq(selectedPkgs[0])} ${sq(dstUser)} ${flags.join(" ")} >/dev/null 2>&1 &`);
+    logJs(`START_SYNC pkg=${selectedPkgs[0]} src=${srcUser} dst=${dstUser}`);
+    await ksuExec(`sh ${sq(SYNC_SH)} sync ${sq(srcUser)} ${sq(dstUser)} ${sq(selectedPkgs[0])} ${flags.join(" ")} >/dev/null 2>&1 &`);
   }
 
   if (pollTimer) clearInterval(pollTimer);
@@ -1279,7 +1376,7 @@ async function startSync() {
 }
 
 async function startRestore(pkg, dst, ts) {
-  if (!validPkg(pkg) || !/^[1-9][0-9]*$/.test(dst) || !/^[0-9]{8}_[0-9]{6}$/.test(ts)) return;
+  if (!validPkg(pkg) || !validUidJs(dst) || !/^[0-9]{8}_[0-9]{6}$/.test(ts)) return;
   if (runState === "RUNNING") {
     toast("Wait for running job to finish");
     return;

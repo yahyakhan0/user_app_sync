@@ -18,14 +18,18 @@ dbg() {
   chmod 0600 "$DBG_LOG" 2>/dev/null
 }
 
-valid_uid() { echo "$1" | grep -qxE '[0-9]+'; }
-
-valid_target_uid() {
-  valid_uid "$1" || return 1
+valid_uid() {
   case "$1" in
-    0|0*) return 1 ;;
+    0) return 0 ;;
+    ''|0*|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
   esac
-  [ "$1" -gt 0 ]
+}
+
+valid_pair() {
+  valid_uid "$1" || return 1
+  valid_uid "$2" || return 1
+  [ "$1" != "$2" ]
 }
 
 valid_pkg() {
@@ -59,9 +63,16 @@ check_user_unlocked() {
   printf '%s\n' "$PM_U" | grep -qE "UserInfo\{${U_ID}:.*running"
 }
 
+MODDIR=$(cd "${0%/*}/.." 2>/dev/null && pwd)
 CMD="${1:-}"
 
 case "$CMD" in
+  version)
+    if [ -f "$MODDIR/module.prop" ]; then
+      grep -E '^(version|versionCode)=' "$MODDIR/module.prop"
+    fi
+    ;;
+
   users)
     OUT=$(pm list users 2>&1)
     RC=$?
@@ -81,16 +92,24 @@ case "$CMD" in
     ;;
 
   packages)
-    DST="$2"
-    SYS="${3:-0}"
-    valid_target_uid "$DST" || { dbg "inspect packages invalid dst=$DST"; exit 1; }
+    SRC="$2"
+    DST="$3"
+    SYS="${4:-0}"
+    valid_uid "$SRC" || { dbg "inspect packages invalid src=$SRC"; exit 1; }
+    if [ -n "$DST" ] && [ "$DST" != "-" ]; then
+      valid_uid "$DST" || { dbg "inspect packages invalid dst=$DST"; exit 1; }
+    else
+      DST=""
+    fi
     FLAG="-3"
     [ "$SYS" = "1" ] && FLAG=""
-    dbg "inspect packages dst=$DST sys=$SYS"
-    # Output: package|inUser0|inTarget, for every app in either user.
+    dbg "inspect packages src=$SRC dst=${DST:-none} sys=$SYS"
+    # Output: package|inSource|inTarget, for every app in either user.
     {
-      pm list packages $FLAG --user 0 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/S \1/p'
-      pm list packages $FLAG --user "$DST" 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/D \1/p'
+      pm list packages $FLAG --user "$SRC" 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/S \1/p'
+      if [ -n "$DST" ] && [ "$DST" != "$SRC" ]; then
+        pm list packages $FLAG --user "$DST" 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/D \1/p'
+      fi
     } | awk '
       $1 == "S" { src[$2] = 1; all[$2] = 1 }
       $1 == "D" { dst[$2] = 1; all[$2] = 1 }
@@ -100,9 +119,10 @@ case "$CMD" in
 
   app_info)
     PKG="$2"
-    DST="$3"
+    SRC="$3"
+    DST="$4"
     valid_pkg "$PKG" || { dbg "inspect app_info invalid pkg=$PKG"; exit 1; }
-    valid_target_uid "$DST" || { dbg "inspect app_info invalid dst=$DST"; exit 1; }
+    valid_pair "$SRC" "$DST" || { dbg "inspect app_info invalid pair src=$SRC dst=$DST"; exit 1; }
 
     DUMP=$(dumpsys package "$PKG" 2>/dev/null)
     APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
@@ -115,28 +135,30 @@ case "$CMD" in
     else
       APP_NUM=$((APP_ID - 10000))
       DST_UID_NUM=$((DST * 100000 + APP_ID))
-      SRC_SE_TYPE=$(ls -Zd "/data/user/0/$PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
+      SRC_SE_TYPE=$(ls -Zd "/data/user/$SRC/$PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
       CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
       TARGET_UID_STR="u${DST}_a${APP_NUM} ($DST_UID_NUM)"
     fi
 
-    IN_SRC=0; pm list packages --user 0 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IN_SRC=1
+    IN_SRC=0; pm list packages --user "$SRC" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IN_SRC=1
     IN_DST=0; pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IN_DST=1
 
-    SRC_CE_SZ=$(du -sh "/data/user/0/$PKG" 2>/dev/null | awk '{print $1}')
-    SRC_DE_SZ=$(du -sh "/data/user_de/0/$PKG" 2>/dev/null | awk '{print $1}')
-    SRC_EXT_SZ=$(du -sh "/data/media/0/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_CE_SZ=$(du -sh "/data/user/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_DE_SZ=$(du -sh "/data/user_de/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_EXT_SZ=$(du -sh "/data/media/$SRC/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
     DST_CE_SZ=$(du -sh "/data/user/$DST/$PKG" 2>/dev/null | awk '{print $1}')
     DST_DE_SZ=$(du -sh "/data/user_de/$DST/$PKG" 2>/dev/null | awk '{print $1}')
     DST_EXT_SZ=$(du -sh "/data/media/$DST/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
 
     KEYSTORE_WARN=0
-    if ls "/data/user/0/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
+    if ls "/data/user/$SRC/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
       KEYSTORE_WARN=1
     fi
 
-    dbg "app_info pkg=$PKG dst=$DST appId=$APP_ID in_dst=$IN_DST src_ce=${SRC_CE_SZ:-0} src_de=${SRC_DE_SZ:-0} src_ext=${SRC_EXT_SZ:-0} ks=$KEYSTORE_WARN"
+    dbg "app_info pkg=$PKG src=$SRC dst=$DST appId=$APP_ID in_dst=$IN_DST src_ce=${SRC_CE_SZ:-0} src_de=${SRC_DE_SZ:-0} src_ext=${SRC_EXT_SZ:-0} ks=$KEYSTORE_WARN"
 
+    echo "SRC_USER=$SRC"
+    echo "DST_USER=$DST"
     echo "APP_ID=$APP_ID"
     echo "TARGET_UID=$TARGET_UID_STR"
     echo "TARGET_CTX=$CTX"
@@ -152,16 +174,21 @@ case "$CMD" in
     ;;
 
   batch_info)
-    DST="$2"
-    shift 2
-    valid_target_uid "$DST" || { dbg "inspect batch_info invalid dst=$DST"; exit 1; }
+    SRC="$2"
+    DST="$3"
+    shift 3
+    valid_pair "$SRC" "$DST" || { dbg "inspect batch_info invalid pair src=$SRC dst=$DST"; exit 1; }
     TMP_DST="$WORK/.batch_dst.$$"
     TMP_UIDS="$WORK/.batch_uids.$$"
     pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | sed -n 's/^package:\([^[:space:]]*\).*/\1/p' > "$TMP_DST"
-    pm list packages -U --user 0 2>/dev/null | tr -d '\r' > "$TMP_UIDS"
+    pm list packages -U --user "$SRC" 2>/dev/null | tr -d '\r' > "$TMP_UIDS"
     for PKG in "$@"; do
       valid_pkg "$PKG" || continue
       APP_ID=$(awk -v p="package:$PKG" '$1 == p { for (i=2; i<=NF; i++) if ($i ~ /^uid:/) { sub(/^uid:/, "", $i); sub(/,.*/, "", $i); print $i; exit } }' "$TMP_UIDS" 2>/dev/null)
+      # Strip user prefix if pm reports full UID (user * 100000 + appId)
+      if [ -n "$APP_ID" ] && [ "$APP_ID" -ge 100000 ] 2>/dev/null; then
+        APP_ID=$((APP_ID % 100000))
+      fi
       if [ -z "$APP_ID" ]; then
         DUMP=$(dumpsys package "$PKG" 2>/dev/null)
         APP_ID=$(printf '%s\n' "$DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
@@ -171,10 +198,10 @@ case "$CMD" in
       IN_DST=0
       grep -qxF "$PKG" "$TMP_DST" 2>/dev/null && IN_DST=1
       KEYSTORE_WARN=0
-      if ls "/data/user/0/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
+      if ls "/data/user/$SRC/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
         KEYSTORE_WARN=1
       fi
-      SRC_CE_SZ=$(du -sh "/data/user/0/$PKG" 2>/dev/null | awk '{print $1}')
+      SRC_CE_SZ=$(du -sh "/data/user/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
       DST_CE_SZ=$(du -sh "/data/user/$DST/$PKG" 2>/dev/null | awk '{print $1}')
       echo "$PKG|$APP_ID|$IN_DST|$KEYSTORE_WARN|${SRC_CE_SZ:-0}|${DST_CE_SZ:-0}"
     done
@@ -194,7 +221,7 @@ case "$CMD" in
       dst="${left##*_u}"
       pkg="${left%_u*}"
       valid_pkg "$pkg" || continue
-      valid_target_uid "$dst" || continue
+      valid_uid "$dst" || continue
       echo "$ts" | grep -qxE '[0-9]{8}_[0-9]{6}' || continue
       parts=$(tr -s ' ' < "$path" | sed 's/^ //; s/ $//')
       tot_files=""
