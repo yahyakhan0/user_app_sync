@@ -250,7 +250,7 @@ case "$CMD" in
       clean_parts=""
       for p in $parts; do
         case "$p" in
-          ce|de|ext|obb|media)
+          apk|ce|de|ext|obb|media)
             clean_parts="${clean_parts:+$clean_parts }$p"
             for f in "${BACKUP_DIR}/${noext}_${p}.tar" "${BACKUP_DIR}/${noext}_${p}.tar.gz"; do
               [ -f "$f" ] && tot_files="$tot_files $f"
@@ -258,10 +258,17 @@ case "$CMD" in
             ;;
         esac
       done
+      META_F="${BACKUP_DIR}/${noext}.meta"
+      VER_STR=""
+      HAS_SSAID=0
+      if [ -f "$META_F" ]; then
+        tot_files="$tot_files $META_F"
+        VER_STR=$(sed -n 's/^version_name=\(.*\)$/\1/p' "$META_F" | head -n 1 | tr '|' ' ')
+        grep -q '^ssaid=.' "$META_F" 2>/dev/null && HAS_SSAID=1
+      fi
       [ -f "${BACKUP_DIR}/${noext}.perms" ] && tot_files="$tot_files ${BACKUP_DIR}/${noext}.perms"
-      [ -f "${BACKUP_DIR}/${noext}.meta" ] && tot_files="$tot_files ${BACKUP_DIR}/${noext}.meta"
       sz=$(du -ch "$path" $tot_files 2>/dev/null | tail -n 1 | awk '{print $1}')
-      echo "SET|$pkg|$uid|$ts|$clean_parts|${sz:-0}|$dt|$base|$kind"
+      echo "SET|$pkg|$uid|$ts|$clean_parts|${sz:-0}|$dt|$base|$kind|$VER_STR|$HAS_SSAID"
     done
     ls -lht "$BACKUP_DIR"/*.tar.gz 2>/dev/null | awk '{
       dt = ($6 ~ /^[0-9]{4}-/) ? ($6 " " $7) : ($6 " " $7 " " $8)
@@ -285,6 +292,7 @@ case "$CMD" in
         echo "$BASE" | grep -qxE '[A-Za-z0-9._-]+\.set' || exit 1
         PREFIX="${BASE%.set}"
         rm -f "$BACKUP_DIR/$BASE" "$BACKUP_DIR/${PREFIX}.perms" "$BACKUP_DIR/${PREFIX}.meta" \
+          "$BACKUP_DIR/${PREFIX}_apk.tar" "$BACKUP_DIR/${PREFIX}_apk.tar.gz" \
           "$BACKUP_DIR/${PREFIX}_ce.tar" "$BACKUP_DIR/${PREFIX}_ce.tar.gz" \
           "$BACKUP_DIR/${PREFIX}_de.tar" "$BACKUP_DIR/${PREFIX}_de.tar.gz" \
           "$BACKUP_DIR/${PREFIX}_ext.tar" "$BACKUP_DIR/${PREFIX}_ext.tar.gz" \

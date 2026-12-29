@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -268,24 +268,27 @@ import re, subprocess, sys
 sync_sh = open(sys.argv[1], encoding="utf-8").read()
 html = open(sys.argv[2], encoding="utf-8").read()
 
-# Extract just the mode/argument parsing block (up to TS=$(date ...))
-m = re.search(r'(MODE=sync.*?esac)', sync_sh, flags=re.S)
+# Extract just the mode/argument parsing block (up to top-level esac)
+m = re.search(r'(MODE=sync.*?^esac)', sync_sh, flags=re.S | re.M)
 assert m, "Could not find mode parser block in sync.sh"
 parser = m.group(1)
 
 def run_parse(args):
-    script = parser + '\nprintf "MODE=%s SRC=%s DST=%s PKG=%s BT=%s EXT=%s XML=%s PERM=%s VOL=%s STOP=%s OBB=%s MED=%s TS=%s BASE=%s ARGS=%s\\n" "$MODE" "$SRC" "$DST" "$PKG" "$BACKUP_TARGET" "$INC_EXT" "$FIX_XML" "$COPY_PERMS" "$INC_VOLATILE" "$STOP_SRC" "$INC_OBB" "$INC_MEDIA" "$RESTORE_TS" "$BACKUP_BASE" "$*"'
+    script = parser + '\nprintf "MODE=%s SRC=%s DST=%s PKG=%s BT=%s EXT=%s XML=%s PERM=%s VOL=%s STOP=%s OBB=%s MED=%s APK=%s TS=%s BASE=%s ARGS=%s\\n" "$MODE" "$SRC" "$DST" "$PKG" "$BACKUP_TARGET" "$INC_EXT" "$FIX_XML" "$COPY_PERMS" "$INC_VOLATILE" "$STOP_SRC" "$INC_OBB" "$INC_MEDIA" "$INC_APK" "$RESTORE_TS" "$BACKUP_BASE" "$*"'
     out = subprocess.check_output(["sh", "-c", script, "sync.sh"] + args, text=True).strip()
     return out
 
 assert run_parse(["sync", "0", "11", "com.a.b", "1", "0", "1", "1", "0", "1", "0", "1"]) == \
-    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1", "sync parse mismatch"
+    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1", "sync parse mismatch"
 assert run_parse(["batch", "10", "11", "1", "1", "1", "0", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
-    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=com.a.b com.c.d", "batch parse mismatch"
+    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "batch parse mismatch"
 assert run_parse(["backup", "11", "1", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
-    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 TS= BASE= ARGS=com.a.b com.c.d", "backup parse mismatch"
+    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "backup parse mismatch"
+assert run_parse(["backup", "11", "1", "0", "1", "0", "1", "1", "com.a.b", "com.c.d"]) == \
+    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=1 TS= BASE= ARGS=com.a.b com.c.d", "backup INC_APK parse mismatch"
+assert 'abx2xml -i' not in sync_sh, "abx2xml must never use -i (read-only)"
 assert run_parse(["restore", "com.a.b", "11", "20261229_120000", "com.a.b_u10_backup_20261229_120000.set"]) == \
-    "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
+    "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 APK=0 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
 
 # WebUI inspect.sh callers must pass srcUser
 assert "app_info ${sq(pkg)} ${sq(srcUser)} ${sq(dstUser)}" in html, "app_info missing srcUser"
@@ -295,9 +298,36 @@ assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 print("CONTRACTS_OK")
 PYEOF
 then
-  ok "sync.sh CLI arg parsing (sync/batch/backup/restore) & WebUI contracts"
+  ok "sync.sh CLI arg parsing (sync/batch/backup+INC_APK/restore) & WebUI contracts"
 else
   bad "CLI arg parsing / WebUI contract test failed"
+fi
+
+echo "=== 6. Test SHA-256 verification and AppOps UID vs package mode ==="
+if sh -c "
+  . '$TMP_DIR/helpers.sh'
+  echo 'hello' > '$TMP_DIR/b_ce.tar'
+  SUM=\$(file_sha256 '$TMP_DIR/b_ce.tar')
+  echo \"sha256_ce=\$SUM\" > '$TMP_DIR/b.meta'
+  verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' || exit 1
+  echo 'corrupted' > '$TMP_DIR/b_ce.tar'
+  verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' && exit 2
+  # Test save_user_perms distinguishes APPOP_UID vs APPOP
+  read_ssaid_for_user() { echo 'deadbeef01234567'; }
+  appops() {
+    printf 'Uid mode: COARSE_LOCATION: foreground\nMANAGE_EXTERNAL_STORAGE: allow; time=+1m\n'
+  }
+  DUMP=\$(printf '  User 11:\n    runtime permissions:\n      android.permission.CAMERA: granted=true\n      android.permission.READ_CONTACTS: granted=false\n')
+  save_user_perms 11 \"\$DUMP\" '$TMP_DIR/u11.perms'
+  grep -qx 'PERM|android.permission.CAMERA' '$TMP_DIR/u11.perms' || exit 3
+  grep -qx 'PERM_DENY|android.permission.READ_CONTACTS' '$TMP_DIR/u11.perms' || exit 4
+  grep -qx 'APPOP_UID|COARSE_LOCATION|foreground' '$TMP_DIR/u11.perms' || exit 5
+  grep -qx 'APPOP|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11.perms' || exit 6
+  grep -qx 'SSAID|deadbeef01234567' '$TMP_DIR/u11.perms' || exit 7
+"; then
+  ok "verify_part_sha256 catches corruption; save_user_perms captures perms, APPOP_UID, APPOP, and SSAID"
+else
+  bad "SHA-256 / save_user_perms check failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

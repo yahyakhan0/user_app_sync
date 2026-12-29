@@ -51,7 +51,7 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.6</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.7</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
@@ -137,6 +137,13 @@
             <div class="m-row-summary">Uncompressed restore point; off is fastest</div>
           </div>
           <label class="m-switch"><input type="checkbox" id="optBakTarget" checked /><span class="m-slider"></span></label>
+        </div>
+        <div class="m-row">
+          <div class="m-row-main">
+            <div class="m-row-title">Include APK &amp; split APKs in backup</div>
+            <div class="m-row-summary">Standalone backups only; reinstalls if missing on restore</div>
+          </div>
+          <label class="m-switch"><input type="checkbox" id="optApk" /><span class="m-slider"></span></label>
         </div>
       </section>
 
@@ -300,7 +307,7 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.6", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.7", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
 
 try { if (window.ksu && typeof ksu.enableInsets === "function") ksu.enableInsets(true); } catch(_) {}
 
@@ -1413,8 +1420,9 @@ async function startBackup() {
   const incMedia = document.getElementById("optMedia").checked ? "1" : "0";
   const incVol = document.getElementById("optVolatile").checked ? "1" : "0";
   const stopSrc = document.getElementById("optStopSrc").checked ? "1" : "0";
+  const incApk = document.getElementById("optApk").checked ? "1" : "0";
 
-  const partsList = ["CE", "DE", incExt === "1" ? "Data" : "", incObb === "1" ? "OBB" : "", incMedia === "1" ? "Media" : "", "Perms/AppOps"].filter(Boolean).join(", ");
+  const partsList = [incApk === "1" ? "APK+splits" : "", "CE", "DE", incExt === "1" ? "Data" : "", incObb === "1" ? "OBB" : "", incMedia === "1" ? "Media" : "", "Perms/AppOps/SSAID"].filter(Boolean).join(", ");
   const ok = await showConfirmModal(
     `Backup from User ${srcUser}?`,
     `Read-only backup — NO app data will be wiped or modified.\n\nApps: ${selectedPkgs.length}\nParts: ${partsList}`,
@@ -1433,9 +1441,9 @@ async function startBackup() {
   document.getElementById("logBox").textContent = `Launching standalone backup from User ${srcUser}...\n`;
   setRunState("RUNNING");
   updateSyncBtn();
-  logJs(`START_BACKUP count=${selectedPkgs.length} src=${srcUser}`);
+  logJs(`START_BACKUP count=${selectedPkgs.length} src=${srcUser} apk=${incApk}`);
   const pkgArgs = selectedPkgs.map(sq).join(" ");
-  await ksuExec(`sh ${sq(SYNC_SH)} backup ${sq(srcUser)} ${incExt} ${incObb} ${incMedia} ${incVol} ${stopSrc} ${pkgArgs} >/dev/null 2>&1 &`);
+  await ksuExec(`sh ${sq(SYNC_SH)} backup ${sq(srcUser)} ${incExt} ${incObb} ${incMedia} ${incVol} ${stopSrc} ${incApk} ${pkgArgs} >/dev/null 2>&1 &`);
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(pollStatusOnce, 450);
 }
@@ -1585,14 +1593,24 @@ async function loadBackups() {
     row.className = "m-row";
 
     if (f[0] === "SET") {
-      const [, pkg, dst, ts, parts, sz, dt, base, kind] = f;
+      const [, pkg, dst, ts, parts, sz, dt, base, kind, ver, hasSsaid] = f;
       const isBackup = kind === "backup";
       const tagText = isBackup ? "BACKUP" : "PREWIPE";
       const tagClass = isBackup ? "m-tag ok" : "m-tag pri";
+      const hasApk = (" " + (parts || "") + " ").indexOf(" apk ") !== -1;
+      const apkTag = hasApk ? ' <span class="m-tag pri" style="margin-left:2px;">APK</span>' : "";
+      const metaBits = [
+        `User ${escapeHtml(dst)}`,
+        ver && ver !== "unknown" ? `v${escapeHtml(ver)}` : "",
+        escapeHtml(ts),
+        `[${escapeHtml(parts)}]`,
+        hasSsaid === "1" ? "SSAID" : "",
+        escapeHtml(sz)
+      ].filter(Boolean).join(" &bull; ");
       row.innerHTML = `
         <div class="m-row-main">
-          <div class="m-row-title" style="overflow-wrap:anywhere;">${escapeHtml(pkg)} <span class="${tagClass}" style="margin-left:4px;">${tagText}</span></div>
-          <div class="m-row-summary">User ${escapeHtml(dst)} &bull; ${escapeHtml(ts)} &bull; [${escapeHtml(parts)}] &bull; ${escapeHtml(sz)}</div>
+          <div class="m-row-title" style="overflow-wrap:anywhere;">${escapeHtml(pkg)} <span class="${tagClass}" style="margin-left:4px;">${tagText}</span>${apkTag}</div>
+          <div class="m-row-summary">${metaBits}</div>
         </div>`;
       const btns = document.createElement("div");
       btns.style.cssText = "display:flex; gap:6px; flex-shrink:0;";

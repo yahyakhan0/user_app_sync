@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# User App Data Sync v1.1.6
+# User App Data Sync v1.1.7
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
@@ -11,6 +11,7 @@ SRC=""
 DST=""
 INC_OBB=1
 INC_MEDIA=1
+INC_APK=0
 
 case "${1:-}" in
   restore)
@@ -32,7 +33,10 @@ case "${1:-}" in
     INC_VOLATILE="${5:-0}"
     STOP_SRC="${6:-0}"
     BACKUP_TARGET=0; FIX_XML=0; COPY_PERMS=0
-    shift 6 2>/dev/null || shift $#
+    case "${7:-}" in
+      0|1) INC_APK="$7"; shift 7 2>/dev/null || shift $# ;;
+      *) INC_APK=0; shift 6 2>/dev/null || shift $# ;;
+    esac
     ;;
   batch)
     MODE=batch
@@ -170,7 +174,7 @@ restore_kept() {
 cleanup() {
   restore_kept
   [ "${IN_ITEM_SUBSHELL:-0}" = "1" ] && return 0
-  rm -f "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts"
+  rm -rf "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts" "$WORK"/.abx.* "$WORK"/apk_stage.* "$WORK"/apk_inst.*
   [ "$(cat "$STATUS" 2>/dev/null)" = "RUNNING" ] && echo "FAILED" > "$STATUS"
   rm -rf "$LOCK"
 }
@@ -514,16 +518,23 @@ own_tree() {
   done
 }
 
-# Read-only SSAID capture (only for plaintext XML; safely skips Android 12+ binary ABX).
+# Read-only SSAID capture: supports plaintext XML and Android 12+ ABX via abx2xml (never uses -i).
 read_ssaid_for_user() {
   U_ID="$1"
   F="/data/system/users/$U_ID/settings_ssaid.xml"
   [ -f "$F" ] || return 0
-  head -c 5 "$F" 2>/dev/null | grep -q '<?xml' || return 0
-  grep -F "package=\"$PKG\"" "$F" 2>/dev/null | sed -n 's/.*value="\([0-9a-fA-F]\{1,\}\)".*/\1/p' | head -n 1
+  if head -c 5 "$F" 2>/dev/null | grep -q '<?xml'; then
+    grep -F "package=\"$PKG\"" "$F" 2>/dev/null | sed -n 's/.*value="\([0-9a-fA-F]\{1,\}\)".*/\1/p' | head -n 1
+  elif head -c 3 "$F" 2>/dev/null | grep -q 'ABX' && command -v abx2xml >/dev/null 2>&1; then
+    TMP_ABX="$WORK/.abx.$$"
+    if abx2xml "$F" "$TMP_ABX" >/dev/null 2>&1 && [ -f "$TMP_ABX" ]; then
+      grep -F "package=\"$PKG\"" "$TMP_ABX" 2>/dev/null | sed -n 's/.*value="\([0-9a-fA-F]\{1,\}\)".*/\1/p' | head -n 1
+    fi
+    rm -f "$TMP_ABX"
+  fi
 }
 
-# Capture granted/denied runtime permissions, all explicit AppOps, and optional read-only SSAID.
+# Capture granted/denied runtime permissions, explicit AppOps (UID vs package mode), and optional read-only SSAID.
 save_user_perms() {
   U_ID="$1"
   DUMP="$2"
@@ -542,7 +553,15 @@ save_user_perms() {
   ' >> "$OUT_FILE"
   appops get --user "$U_ID" "$PKG" 2>/dev/null | tr -d '\r' | awk '
     /^No operations/ { next }
-    /^Uid mode:/ { sub(/^Uid mode:[[:space:]]*/, "") }
+    /^Uid mode:/ {
+      sub(/^Uid mode:[[:space:]]*/, "")
+      if ($0 ~ /^[A-Z0-9_]+:[[:space:]]*(allow|ignore|deny|foreground|errored)/) {
+        op = $1; sub(/:$/, "", op)
+        mode = $2; sub(/[;,].*$/, "", mode)
+        if (op != "" && mode ~ /^(allow|ignore|deny|foreground|errored)$/) print "APPOP_UID|" op "|" mode
+      }
+      next
+    }
     /^[A-Z0-9_]+:[[:space:]]*(allow|ignore|deny|foreground|errored)/ {
       op = $1; sub(/:$/, "", op)
       mode = $2; sub(/[;,].*$/, "", mode)
@@ -567,6 +586,18 @@ restore_saved_perms() {
         ;;
       PERM_DENY)
         pm revoke --user "$DST" "$PKG" "$val" >/dev/null 2>&1 && REVOKED_PERMS=$((REVOKED_PERMS + 1))
+        ;;
+      APPOP_UID)
+        OP_MODE="${extra:-allow}"
+        case "$OP_MODE" in
+          allow|ignore|deny|foreground|errored)
+            if appops set --user "$DST" --uid "$PKG" "$val" "$OP_MODE" >/dev/null 2>&1; then
+              RESTORED_OPS=$((RESTORED_OPS + 1))
+            elif appops set --user "$DST" "$PKG" "$val" "$OP_MODE" >/dev/null 2>&1; then
+              RESTORED_OPS=$((RESTORED_OPS + 1))
+            fi
+            ;;
+        esac
         ;;
       APPOP)
         OP_MODE="${extra:-allow}"
@@ -751,6 +782,138 @@ rewrite_xml() {
   done
 }
 
+file_sha256() {
+  [ -f "$1" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{ print $1; exit }'
+  fi
+}
+
+verify_part_sha256() {
+  META_F="$1.meta"
+  V_PART="$2"
+  V_FILE="$3"
+  [ -f "$META_F" ] || return 0
+  command -v sha256sum >/dev/null 2>&1 || return 0
+  EXPECT=$(sed -n "s/^sha256_${V_PART}=\([0-9a-fA-F]\{64\}\)$/\1/p" "$META_F" | head -n 1)
+  [ -n "$EXPECT" ] || return 0
+  ACTUAL=$(file_sha256 "$V_FILE")
+  [ -n "$ACTUAL" ] && [ "$ACTUAL" = "$EXPECT" ] || return 1
+  return 0
+}
+
+# Read-only APK + split APK archive creation (never modifies /data/app).
+backup_apks() {
+  U_ID="$1"
+  APK_PKG="$2"
+  OUT_TAR="$3"
+  SPLIT_COUNT=0
+  STAGE="$WORK/apk_stage.$$"
+  rm -rf "$STAGE"
+  mkdir -p "$STAGE" || return 1
+  APK_PATHS=$(pm path --user "$U_ID" "$APK_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p')
+  [ -n "$APK_PATHS" ] || { rm -rf "$STAGE"; fail "Could not resolve APK paths for $APK_PKG in User $U_ID."; }
+  IDX_A=0
+  while IFS= read -r ap; do
+    [ -n "$ap" ] && [ -f "$ap" ] || continue
+    IDX_A=$((IDX_A + 1))
+    BN="${ap##*/}"
+    case "$BN" in
+      *.apk) ;;
+      *) BN="part_${IDX_A}.apk" ;;
+    esac
+    # Guard against duplicate basenames
+    [ -e "$STAGE/$BN" ] && BN="${IDX_A}_${BN}"
+    cp "$ap" "$STAGE/$BN" || { rm -rf "$STAGE"; fail "Failed to copy APK $ap."; }
+  done <<EOF
+$APK_PATHS
+EOF
+  SPLIT_COUNT="$IDX_A"
+  [ "$SPLIT_COUNT" -gt 0 ] || { rm -rf "$STAGE"; fail "No readable APK files found for $APK_PKG."; }
+  log "Backing up $SPLIT_COUNT APK file(s)..."
+  ( cd "$STAGE" && tar -cf "$OUT_TAR" ./*.apk ) || { rm -rf "$STAGE" "$OUT_TAR"; fail "Failed to archive APKs for $APK_PKG."; }
+  rm -rf "$STAGE"
+  tar_ok "$OUT_TAR" || { rm -f "$OUT_TAR"; fail "APK archive failed verification ($OUT_TAR)."; }
+}
+
+# Install single or split APKs from a verified archive into target user $2.
+install_apks_from_tar() {
+  APK_TAR="$1"
+  I_UID="$2"
+  I_INST="${3:-}"
+  tar_ok "$APK_TAR" || fail "APK archive failed verification."
+  INST_DIR="$WORK/apk_inst.$$"
+  rm -rf "$INST_DIR"
+  mkdir -p "$INST_DIR" || fail "Could not create APK staging directory."
+  ( umask 022 && tar -xf "$APK_TAR" -C "$INST_DIR" ) || { rm -rf "$INST_DIR"; fail "Could not extract APK archive."; }
+
+  # Validate archive only contains flat .apk files.
+  APK_CNT=0
+  for f in "$INST_DIR"/*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "${f##*/}" in
+      *.apk) APK_CNT=$((APK_CNT + 1)) ;;
+      *) rm -rf "$INST_DIR"; fail "Unexpected non-APK entry inside APK archive: ${f##*/}" ;;
+    esac
+  done
+  [ "$APK_CNT" -gt 0 ] || { rm -rf "$INST_DIR"; fail "APK archive contains no .apk files."; }
+
+  INST_FLAG=""
+  if [ -n "$I_INST" ] && valid_pkg "$I_INST"; then
+    INST_FLAG="-i $I_INST"
+  fi
+
+  if [ "$APK_CNT" -eq 1 ]; then
+    ONE_APK=$(ls "$INST_DIR"/*.apk 2>/dev/null | head -n 1)
+    log "Installing base APK for $PKG into User $I_UID..."
+    if [ -n "$INST_FLAG" ] && run_logged "pm install user $I_UID" pm install --user "$I_UID" -r -i "$I_INST" "$ONE_APK"; then
+      :
+    elif run_logged "pm install user $I_UID" pm install --user "$I_UID" -r "$ONE_APK"; then
+      :
+    else
+      rm -rf "$INST_DIR"
+      fail "APK install failed for $PKG in User $I_UID."
+    fi
+  else
+    log "Installing $APK_CNT split APKs for $PKG into User $I_UID..."
+    if [ -n "$INST_FLAG" ]; then
+      CREATE_OUT=$(pm install-create --user "$I_UID" -r -i "$I_INST" 2>&1)
+      RC_C=$?
+      if [ "$RC_C" -ne 0 ]; then
+        CREATE_OUT=$(pm install-create --user "$I_UID" -r 2>&1)
+        RC_C=$?
+      fi
+    else
+      CREATE_OUT=$(pm install-create --user "$I_UID" -r 2>&1)
+      RC_C=$?
+    fi
+    SID=$(printf '%s\n' "$CREATE_OUT" | sed -n 's/.*\[\([0-9][0-9]*\)\].*/\1/p' | head -n 1)
+    if [ "$RC_C" -ne 0 ] || [ -z "$SID" ]; then
+      rm -rf "$INST_DIR"
+      fail "pm install-create failed: $CREATE_OUT"
+    fi
+    log "Install session created: $SID"
+    WRITE_OK=1
+    for f in "$INST_DIR"/*.apk; do
+      [ -f "$f" ] || continue
+      FSZ=$(stat -c '%s' "$f" 2>/dev/null || wc -c < "$f" 2>/dev/null | tr -d ' ')
+      FBN="${f##*/}"
+      if ! run_logged "install-write $FBN" pm install-write -S "$FSZ" "$SID" "$FBN" "$f"; then
+        WRITE_OK=0
+        break
+      fi
+    done
+    if [ "$WRITE_OK" != "1" ] || ! run_logged "install-commit $SID" pm install-commit "$SID"; then
+      pm install-abandon "$SID" >/dev/null 2>&1 || true
+      rm -rf "$INST_DIR"
+      fail "Split APK install session failed for $PKG in User $I_UID."
+    fi
+  fi
+  rm -rf "$INST_DIR"
+  pm list packages --user "$I_UID" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG still absent in User $I_UID after APK install."
+  log "APK install verified for $PKG in User $I_UID."
+}
+
 write_backup_meta() {
   META_FILE="$1"
   M_KIND="$2"
@@ -761,16 +924,43 @@ write_backup_meta() {
   M_TS="$7"
   M_PARTS="$8"
   M_SSAID="${9:-}"
+  M_PREFIX="${META_FILE%.meta}"
   {
     echo "kind=$M_KIND"
     echo "pkg=$M_PKG"
     echo "src_user=$M_SRC_USER"
     echo "app_id=$M_APP_ID"
     echo "version_name=$M_VER"
+    [ -n "${VER_CODE:-}" ] && echo "version_code=$VER_CODE"
+    [ -n "${TARGET_SDK:-}" ] && echo "target_sdk=$TARGET_SDK"
+    [ -n "${INSTALLER_PKG:-}" ] && echo "installer=$INSTALLER_PKG"
+    [ -n "${SPLIT_COUNT:-}" ] && [ "${SPLIT_COUNT:-0}" -gt 0 ] 2>/dev/null && echo "split_count=$SPLIT_COUNT"
+    [ -n "${IS_DISABLED:-}" ] && echo "disabled=$IS_DISABLED"
     echo "ts=$M_TS"
     echo "parts=$M_PARTS"
     [ -n "$M_SSAID" ] && echo "ssaid=$M_SSAID"
+    for p in $M_PARTS; do
+      PF=$(part_file "$M_PREFIX" "$p")
+      if [ -n "$PF" ] && [ -f "$PF" ]; then
+        SUM=$(file_sha256 "$PF")
+        [ -n "$SUM" ] && echo "sha256_${p}=${SUM}"
+      fi
+    done
   } > "$META_FILE"
+}
+
+extract_pkg_meta() {
+  D_DUMP="$1"
+  D_USER="$2"
+  VER_NAME=$(printf '%s\n' "$D_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
+  VER_CODE=$(printf '%s\n' "$D_DUMP" | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  TARGET_SDK=$(printf '%s\n' "$D_DUMP" | sed -n 's/.*targetSdk=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  case "$TARGET_SDK" in ''|*[!0-9]*) TARGET_SDK=34 ;; esac
+  INSTALLER_PKG=$(printf '%s\n' "$D_DUMP" | sed -n 's/.*installerPackageName=\([^[:space:]]*\).*/\1/p' | head -n 1)
+  [ "$INSTALLER_PKG" = "null" ] && INSTALLER_PKG=""
+  IS_DISABLED=0
+  pm list packages -d --user "$D_USER" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" && IS_DISABLED=1
+  SPLIT_COUNT=$(pm path --user "$D_USER" "$PKG" 2>/dev/null | tr -d '\r' | grep -c '^package:' || echo 0)
 }
 
 run_backup_pkg() {
@@ -784,7 +974,7 @@ run_backup_pkg() {
   [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
   [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
-  VER_NAME=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
+  extract_pkg_meta "$PKG_DUMP" "$SRC"
 
   SRC_CE="/data/user/$SRC/$PKG"
   SRC_DE="/data/user_de/$SRC/$PKG"
@@ -801,11 +991,14 @@ run_backup_pkg() {
   [ "$INC_EXT" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_EXT") ))
   [ "$INC_OBB" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_OBB") ))
   [ "$INC_MEDIA" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_MEDIA") ))
-  [ "$NEED_KB" -gt 0 ] || has_files "$SRC_CE" || has_files "$SRC_DE" || fail "User $SRC has no app data to back up for $PKG."
+  if [ "$INC_APK" != "1" ]; then
+    [ "$NEED_KB" -gt 0 ] || has_files "$SRC_CE" || has_files "$SRC_DE" || fail "User $SRC has no app data to back up for $PKG."
+  fi
   check_free_space $(( NEED_KB + 65536 ))
 
   B="$BACKUP_DIR/${PKG}_u${SRC}_backup_${ITEM_TS}"
-  log "Backing up $PKG from User $SRC (read-only) -> ${B##*/} (~$(( NEED_KB / 1024 )) MB)..."
+  log "Backing up $PKG from User $SRC (read-only) -> ${B##*/} (~$(( NEED_KB / 1024 )) MB data)..."
+  [ "$INC_APK" != "1" ] || backup_apks "$SRC" "$PKG" "${B}_apk.tar"
   backup_tree "CE internal data" "$SRC_CE" "${B}_ce.tar"
   backup_tree "DE device-protected data" "$SRC_DE" "${B}_de.tar"
   [ "$INC_EXT" != "1" ] || backup_tree "Android/data" "$SRC_EXT" "${B}_ext.tar"
@@ -813,7 +1006,7 @@ run_backup_pkg() {
   [ "$INC_MEDIA" != "1" ] || backup_tree "Android/media" "$SRC_MEDIA" "${B}_media.tar"
 
   PARTS=""
-  for part in ce de ext obb media; do
+  for part in apk ce de ext obb media; do
     [ -f "${B}_$part.tar" ] && PARTS="${PARTS:+$PARTS }$part"
   done
   [ -n "$PARTS" ] || fail "Nothing was backed up for $PKG."
@@ -821,7 +1014,7 @@ run_backup_pkg() {
   save_user_perms "$SRC" "$PKG_DUMP" "${B}.perms"
   CAP_SSAID=$(grep '^SSAID|' "${B}.perms" 2>/dev/null | head -n 1 | cut -d'|' -f2)
   write_backup_meta "${B}.meta" "backup" "$PKG" "$SRC" "$APP_ID" "${VER_NAME:-unknown}" "$ITEM_TS" "$PARTS" "$CAP_SSAID"
-  log "Backup set saved: ${B##*/}.set [$PARTS] (perms/AppOps captured)."
+  log "Backup set saved: ${B##*/}.set [$PARTS] (ver=${VER_NAME:-?}, perms/AppOps${CAP_SSAID:+/SSAID}, SHA-256)."
 }
 
 run_one_pkg() {
@@ -843,23 +1036,88 @@ run_one_pkg() {
   check_user_unlocked "$DST" "$USERS_NOW" "$DU_NOW" || fail "Target User $DST is not unlocked. Switch to User $DST and unlock it first."
   [ -d "/data/user/$DST" ] || fail "/data/user/$DST is missing or encrypted."
 
+  B=""
+  PREWIPE_CREATED=""
+  ORIG_BACKUP_USER=""
+  META_INSTALLER=""
+  META_DISABLED="0"
+  SE_MODE=$(getenforce 2>/dev/null || echo "Unknown")
+
   if [ "$ITEM_MODE" = "sync" ]; then
     pm list packages --user "$SRC" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in Source User $SRC."
   else
-    pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in User $DST."
+    # Resolve and verify backup set BEFORE touching Target User or requiring the app to be installed.
+    if [ -n "$BACKUP_BASE" ]; then
+      BASE_ONLY="${BACKUP_BASE##*/}"
+      echo "$BASE_ONLY" | grep -qxE '[A-Za-z0-9._-]+\.set' || fail "Invalid backup set name."
+      B="$BACKUP_DIR/${BASE_ONLY%.set}"
+    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}.set" ]; then
+      B="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}"
+    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}.set" ]; then
+      B="$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}"
+    else
+      B=""
+    fi
+    [ -n "$B" ] && [ -f "$B.set" ] || fail "No complete backup set found for $ITEM_RESTORE_TS."
+    if [ -f "${B}.meta" ]; then
+      ORIG_BACKUP_USER=$(sed -n 's/^src_user=\([0-9][0-9]*\)$/\1/p' "${B}.meta" | head -n 1)
+      META_INSTALLER=$(sed -n 's/^installer=\([^[:space:]]*\)$/\1/p' "${B}.meta" | head -n 1)
+      META_DISABLED=$(sed -n 's/^disabled=\([01]\)$/\1/p' "${B}.meta" | head -n 1)
+    fi
+    if [ -z "$ORIG_BACKUP_USER" ]; then
+      B_NAME="${B##*/}"
+      B_LEFT="${B_NAME%_backup_*}"
+      B_LEFT="${B_LEFT%_prewipe_*}"
+      ORIG_BACKUP_USER="${B_LEFT##*_u}"
+    fi
+    valid_uid "$ORIG_BACKUP_USER" && SRC="$ORIG_BACKUP_USER"
+    for part in $(cat "$B.set"); do
+      case "$part" in
+        apk|ce|de|ext|obb|media) ;;
+        *) fail "Corrupt backup set metadata ($part). Nothing was changed." ;;
+      esac
+      F=$(part_file "$B" "$part")
+      [ -n "$F" ] && tar_ok "$F" || fail "Backup part '$part' is missing or damaged. Nothing was changed."
+      verify_part_sha256 "$B" "$part" "$F" || fail "SHA-256 mismatch on backup part '$part'. Aborting before touching User $DST."
+    done
+    if [ -n "$(part_file "$B" ext)" ] && [ ! -d "/data/media/$DST/Android/data" ]; then
+      fail "/data/media/$DST/Android/data is missing. Open User $DST once, then retry. App data was not touched."
+    fi
+    if ! pm list packages --user "$DST" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG"; then
+      APK_TAR=$(part_file "$B" apk)
+      if [ -n "$APK_TAR" ]; then
+        install_apks_from_tar "$APK_TAR" "$DST" "$META_INSTALLER"
+      else
+        fail "$PKG is not installed in User $DST and backup has no APK archive."
+      fi
+    elif [ -n "$(part_file "$B" apk)" ]; then
+      log "APK archive present; $PKG already installed in User $DST, skipping APK reinstall."
+    fi
+    [ "$META_DISABLED" = "1" ] && log "NOTE: $PKG was disabled in origin User ${SRC:-?} (reference only)."
+    if [ -n "$(part_file "$B" obb)" ] && [ ! -d "/data/media/$DST/Android/obb" ]; then
+      mkdir -p "/data/media/$DST/Android/obb" 2>/dev/null || true
+      chown media_rw:ext_obb_rw "/data/media/$DST/Android/obb" 2>/dev/null || chown media_rw:media_rw "/data/media/$DST/Android/obb" 2>/dev/null || true
+      chmod 2771 "/data/media/$DST/Android/obb" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/obb" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$(part_file "$B" media)" ] && [ ! -d "/data/media/$DST/Android/media" ]; then
+      mkdir -p "/data/media/$DST/Android/media" 2>/dev/null || true
+      chown media_rw:media_rw "/data/media/$DST/Android/media" 2>/dev/null || true
+      chmod 2770 "/data/media/$DST/Android/media" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/media" >/dev/null 2>&1 || true
+    fi
+    run_logged "stop target" am force-stop --user "$DST" "$PKG" || true
   fi
 
   PKG_DUMP=$(dumpsys package "$PKG" 2>&1)
   log_file_only "--- DUMPSYS PACKAGE SNIPPET ($PKG) ---"
-  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|versionName=|User '"${SRC:-0}"':|User '"$DST"':|installed=' | head -n 30)"
+  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|versionName=|targetSdk=|User '"${SRC:-0}"':|User '"$DST"':|installed=' | head -n 30)"
 
   APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
   [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
-  VER_NAME=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
-  TARGET_SDK=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*targetSdk=\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  case "$TARGET_SDK" in ''|*[!0-9]*) TARGET_SDK=34 ;; esac
+  extract_pkg_meta "$PKG_DUMP" "$DST"
 
   SRC_CE=""; SRC_DE=""; SRC_EXT=""; SRC_OBB=""; SRC_MEDIA=""
   if [ "$ITEM_MODE" = "sync" ]; then
@@ -882,18 +1140,13 @@ run_one_pkg() {
   SRC_SE_TYPE=$(ls -Zd "$SE_REF" 2>/dev/null | tr ' ' '\n' | sed -n 's/^u:object_r:\([^:]*\):.*/\1/p' | head -n 1)
   CALC_CTX="u:object_r:${SRC_SE_TYPE:-app_data_file}:s0:c$((APP_NUM % 256)),c$((256 + APP_NUM / 256 % 256)),c$((512 + DST % 256)),c$((768 + DST / 256 % 256))"
 
-  SE_MODE=$(getenforce 2>/dev/null || echo "Unknown")
-  log "Verified $PKG | appId=$APP_ID | Target UID=$TARGET_UID_NAME ($TARGET_UID_NUM) | SELinux=$SE_MODE"
+  log "Verified $PKG | appId=$APP_ID | Target UID=$TARGET_UID_NAME ($TARGET_UID_NUM) | targetSdk=$TARGET_SDK | SELinux=$SE_MODE"
 
   for d in "$DST_CE" "$DST_DE" "$DST_EXT" "$DST_OBB" "$DST_MEDIA"; do
     assert_safe_dst_path "$d"
   done
 
   check_free_space 65536
-
-  B=""
-  PREWIPE_CREATED=""
-  ORIG_BACKUP_USER=""
 
   if [ "$ITEM_MODE" = "sync" ]; then
     log_file_only "--- PRE-SYNC SOURCE USER $SRC CONTENTS (READ-ONLY) ---"
@@ -922,54 +1175,6 @@ run_one_pkg() {
     else
       log "$PKG is already installed in User $DST."
     fi
-  else
-    # Resolve backup set: explicit BACKUP_BASE enables cross-user restore from any user's backup!
-    if [ -n "$BACKUP_BASE" ]; then
-      BASE_ONLY="${BACKUP_BASE##*/}"
-      echo "$BASE_ONLY" | grep -qxE '[A-Za-z0-9._-]+\.set' || fail "Invalid backup set name."
-      B="$BACKUP_DIR/${BASE_ONLY%.set}"
-    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}.set" ]; then
-      B="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}"
-    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}.set" ]; then
-      B="$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}"
-    else
-      B=""
-    fi
-    [ -n "$B" ] && [ -f "$B.set" ] || fail "No complete backup set found for $ITEM_RESTORE_TS."
-    if [ -f "${B}.meta" ]; then
-      ORIG_BACKUP_USER=$(sed -n 's/^src_user=\([0-9][0-9]*\)$/\1/p' "${B}.meta" | head -n 1)
-    fi
-    if [ -z "$ORIG_BACKUP_USER" ]; then
-      B_NAME="${B##*/}"
-      B_LEFT="${B_NAME%_backup_*}"
-      B_LEFT="${B_LEFT%_prewipe_*}"
-      ORIG_BACKUP_USER="${B_LEFT##*_u}"
-    fi
-    valid_uid "$ORIG_BACKUP_USER" && SRC="$ORIG_BACKUP_USER"
-    for part in $(cat "$B.set"); do
-      case "$part" in
-        ce|de|ext|obb|media) ;;
-        *) fail "Corrupt backup set metadata ($part). Nothing was changed." ;;
-      esac
-      F=$(part_file "$B" "$part")
-      [ -n "$F" ] && tar_ok "$F" || fail "Backup part '$part' is missing or damaged. Nothing was changed."
-    done
-    if [ -n "$(part_file "$B" ext)" ] && [ ! -d "/data/media/$DST/Android/data" ]; then
-      fail "/data/media/$DST/Android/data is missing. Open User $DST once, then retry. App data was not touched."
-    fi
-    if [ -n "$(part_file "$B" obb)" ] && [ ! -d "/data/media/$DST/Android/obb" ]; then
-      mkdir -p "/data/media/$DST/Android/obb" 2>/dev/null || true
-      chown media_rw:ext_obb_rw "/data/media/$DST/Android/obb" 2>/dev/null || chown media_rw:media_rw "/data/media/$DST/Android/obb" 2>/dev/null || true
-      chmod 2771 "/data/media/$DST/Android/obb" 2>/dev/null || true
-      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/obb" >/dev/null 2>&1 || true
-    fi
-    if [ -n "$(part_file "$B" media)" ] && [ ! -d "/data/media/$DST/Android/media" ]; then
-      mkdir -p "/data/media/$DST/Android/media" 2>/dev/null || true
-      chown media_rw:media_rw "/data/media/$DST/Android/media" 2>/dev/null || true
-      chmod 2770 "/data/media/$DST/Android/media" 2>/dev/null || true
-      [ "$SE_MODE" != "Disabled" ] && restorecon -F "/data/media/$DST/Android/media" >/dev/null 2>&1 || true
-    fi
-    run_logged "stop target" am force-stop --user "$DST" "$PKG" || true
   fi
 
   if [ "$BACKUP_TARGET" = "1" ]; then
