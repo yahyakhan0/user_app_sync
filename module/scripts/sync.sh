@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# User App Data Sync v1.2.2
+# User App Data Sync v1.2.3
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
@@ -180,7 +180,7 @@ restore_kept() {
 cleanup() {
   restore_kept
   [ "${IN_ITEM_SUBSHELL:-0}" = "1" ] && return 0
-  rm -rf "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts" "$WORK"/.abx.* "$WORK"/.se_types.* "$WORK"/.sql_rw.* "$WORK"/.rw_hits.* "$WORK"/.rw_dbs.* "$WORK"/.sync_perms.* "$WORK"/apk_stage.* "$WORK"/apk_inst.*
+  rm -rf "$WORK/sockets" "$WORK/sockets.raw" "$WORK/sync.start_ts" "$WORK"/.abx.* "$WORK"/.se_types.* "$WORK"/.sql_rw.* "$WORK"/.sql_err.* "$WORK"/.rw_hits.* "$WORK"/.rw_dbs.* "$WORK"/.rw_pb.* "$WORK"/.sync_perms.* "$WORK"/apk_stage.* "$WORK"/apk_inst.*
   [ "$(cat "$STATUS" 2>/dev/null)" = "RUNNING" ] && echo "FAILED" > "$STATUS"
   rm -rf "$LOCK"
 }
@@ -971,8 +971,18 @@ find_sqlite3() {
     printf '%s\n' "$SQLITE3_BIN"
     return 0
   fi
+  _raw_arch=$(uname -m 2>/dev/null || getprop ro.product.cpu.abi 2>/dev/null || echo "")
+  _arch_dir=""
+  case "$_raw_arch" in
+    aarch64|arm64|arm64-v8a) _arch_dir="arm64-v8a" ;;
+    armv7*|armv8l|arm|armeabi-v7a) _arch_dir="armeabi-v7a" ;;
+    x86_64) _arch_dir="x86_64" ;;
+    i?86|x86) _arch_dir="x86" ;;
+  esac
   for _cand in \
+    "${_arch_dir:+${MOD_DIR:-}/bin/${_arch_dir}/sqlite3}" \
     "${MOD_DIR:-}/bin/sqlite3" \
+    "${_arch_dir:+/data/adb/modules/user_app_sync/bin/${_arch_dir}/sqlite3}" \
     /data/adb/modules/user_app_sync/bin/sqlite3 \
     /data/data/com.termux/files/usr/bin/sqlite3 \
     /system/bin/sqlite3 \
@@ -985,6 +995,30 @@ find_sqlite3() {
     if run_sqlite3 "$_cand" --version >/dev/null 2>&1; then
       SQLITE3_BIN="$_cand"
       printf '%s\n' "$SQLITE3_BIN"
+      return 0
+    fi
+  done
+  return 1
+}
+
+is_sqlite_file() {
+  _sf="$1"
+  [ -f "$_sf" ] && [ ! -L "$_sf" ] || return 1
+  case "$_sf" in
+    *-wal|*-shm|*-journal) return 1 ;;
+  esac
+  _sf_hdr=$(head -c 15 "$_sf" 2>/dev/null)
+  [ "$_sf_hdr" = "SQLite format 3" ]
+}
+
+# NUL-safe pattern match for binary files (SQLite DBs, WAL sidecars, protobuf datastores).
+# Android Toybox grep stops at the first NUL byte on binary input; converting \0 to \n avoids false negatives.
+binary_grep_match() {
+  _bg_re="$1"
+  shift
+  for _bg_f in "$@"; do
+    [ -f "$_bg_f" ] && [ ! -L "$_bg_f" ] || continue
+    if tr '\000' '\n' < "$_bg_f" 2>/dev/null | LC_ALL=C grep -qE "$_bg_re" 2>/dev/null; then
       return 0
     fi
   done
@@ -1007,13 +1041,11 @@ rewrite_sqlite_db() {
   _db="$1"
   _fallback_ctx="$2"
   _db_grep_re="$3"
-  [ -f "$_db" ] && [ ! -L "$_db" ] || return 0
+  is_sqlite_file "$_db" || return 0
   assert_safe_dst_path "$_db"
 
-  if [ -f "${_db}-wal" ]; then
-    grep -qE "$_db_grep_re" "$_db" "${_db}-wal" 2>/dev/null || return 0
-  else
-    grep -qE "$_db_grep_re" "$_db" 2>/dev/null || return 0
+  if ! binary_grep_match "$_db_grep_re" "$_db" "${_db}-wal" "${_db}-journal"; then
+    return 0
   fi
 
   _sqlite3=$(find_sqlite3) || {
@@ -1021,29 +1053,58 @@ rewrite_sqlite_db() {
     return 0
   }
 
-  # Verify SQLite3 header before running sqlite3.
-  _hdr=$(head -c 15 "$_db" 2>/dev/null)
-  [ "$_hdr" = "SQLite format 3" ] || return 0
-
   _o_uid=$(stat -c '%u' "$_db" 2>/dev/null)
   _o_gid=$(stat -c '%g' "$_db" 2>/dev/null)
   _o_mode=$(stat -c '%a' "$_db" 2>/dev/null)
   _o_ctx=$(ls -Zd "$_db" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
 
-  # Checkpoint any unmerged WAL on the target copy first.
-  run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  _sql_err="${WORK:-/tmp}/.sql_err.$$"
 
-  _tables=$(run_sqlite3 "$_sqlite3" "$_db" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>/dev/null) || {
-    log "WARNING: sqlite3 could not read schema (raw sed skipped): $_db"
+  # Checkpoint any unmerged WAL on the target copy first.
+  if ! run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
+    log_file_only "WARNING: wal_checkpoint(TRUNCATE) failed on ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
+  fi
+
+  # Classify tables as V (virtual) or T (regular) so virtual tables and FTS/RTree shadow tables are skipped.
+  _schema=$(run_sqlite3 "$_sqlite3" "$_db" "SELECT name || '|' || (CASE WHEN lower(ltrim(replace(replace(COALESCE(sql,''), char(10), ' '), char(9), ' '))) LIKE 'create virtual table%' THEN 'V' ELSE 'T' END) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>"$_sql_err") || {
+    log "WARNING: sqlite3 could not read schema (raw sed skipped) for ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
+    rm -f "$_sql_err"
     return 0
   }
+  if [ -s "$_sql_err" ]; then
+    log_file_only "WARNING: sqlite3 schema query stderr on ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
+  fi
+  rm -f "$_sql_err"
+
+  _vtabs=$(printf '%s\n' "$_schema" | awk -F'|' '$2 == "V" && $1 != "" { print $1 }')
+  _tables=$(printf '%s\n' "$_schema" | awk -F'|' '$2 == "T" && $1 != "" { print $1 }')
 
   _sql_file="${WORK:-/tmp}/.sql_rw.$$"
   {
+    printf '.bail off\n'
     printf 'PRAGMA busy_timeout=3000;\n'
-    printf 'BEGIN;\n'
+    printf 'PRAGMA foreign_keys=OFF;\n'
     printf '%s\n' "$_tables" | while IFS= read -r _tbl; do
       [ -n "$_tbl" ] || continue
+      # Skip shadow tables belonging to any virtual table (FTS3/4/5, RTree).
+      _is_shadow=0
+      if [ -n "$_vtabs" ]; then
+        while IFS= read -r _vt; do
+          [ -n "$_vt" ] || continue
+          case "$_tbl" in
+            "${_vt}_content"|"${_vt}_segments"|"${_vt}_segdir"|"${_vt}_docsize"|"${_vt}_stat"|"${_vt}_data"|"${_vt}_idx"|"${_vt}_config"|"${_vt}_node"|"${_vt}_parent"|"${_vt}_rowid")
+              _is_shadow=1
+              break
+              ;;
+          esac
+        done <<VEOF
+$_vtabs
+VEOF
+      fi
+      if [ "$_is_shadow" -eq 1 ]; then
+        log_file_only "SKIP virtual shadow table '$_tbl' in ${_db##*/}"
+        continue
+      fi
       _qtbl=$(printf '%s' "$_tbl" | sed 's/"/""/g')
       _cols=$(run_sqlite3 "$_sqlite3" "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
         {
@@ -1052,6 +1113,7 @@ rewrite_sqlite_db() {
         }
       ')
       [ -n "$_cols" ] || continue
+      printf 'BEGIN;\n'
       printf '%s\n' "$_cols" | while IFS= read -r _col; do
         [ -n "$_col" ] || continue
         _qcol=$(printf '%s' "$_col" | sed 's/"/""/g')
@@ -1092,15 +1154,36 @@ $_pairs
 SQLEOF
         printf 'UPDATE "%s" SET "%s" = %s WHERE typeof("%s") = '\''text'\'' AND (%s);\n' "$_qtbl" "$_qcol" "$_expr" "$_qcol" "$_cond"
       done
+      printf 'COMMIT;\n'
     done
-    printf 'SELECT total_changes();\n'
-    printf 'COMMIT;\n'
+    printf "SELECT '__UAS_CHANGED__|' || total_changes();\n"
   } > "$_sql_file"
 
-  _changed=$(run_sqlite3 "$_sqlite3" "$_db" < "$_sql_file" 2>/dev/null | tail -n 1 | tr -d ' \r\n')
-  rm -f "$_sql_file"
+  if [ -n "$_vtabs" ]; then
+    log_file_only "SKIP virtual table(s) in ${_db##*/}: $(printf '%s' "$_vtabs" | tr '\n' ' ')"
+  fi
 
-  run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  _sql_err="${WORK:-/tmp}/.sql_err.$$"
+  _sql_out=$(run_sqlite3 "$_sqlite3" "$_db" < "$_sql_file" 2>"$_sql_err")
+  _sql_rc=$?
+  rm -f "$_sql_file"
+  if [ -s "$_sql_err" ]; then
+    log "WARNING: sqlite3 error(s) while updating ${_db##*/}:"
+    while IFS= read -r _el; do
+      log "  | $_el"
+    done < "$_sql_err"
+  elif [ "$_sql_rc" -ne 0 ]; then
+    log "WARNING: sqlite3 exited with RC=$_sql_rc while updating ${_db##*/}"
+  fi
+  rm -f "$_sql_err"
+
+  _changed=$(printf '%s\n' "$_sql_out" | tr -d '\r' | sed -n 's/^__UAS_CHANGED__|\([0-9][0-9]*\)$/\1/p' | tail -n 1)
+
+  _sql_err="${WORK:-/tmp}/.sql_err.$$"
+  if ! run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
+    log_file_only "WARNING: post-update wal_checkpoint(TRUNCATE) failed on ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
+  fi
+  rm -f "$_sql_err"
 
   # Restore ownership, mode, and SELinux context on DB and any WAL/SHM sidecars.
   for _df in "$_db" "${_db}-wal" "${_db}-shm"; do
@@ -1166,17 +1249,17 @@ rewrite_paths() {
   fi
 
   _text_dirs=""
-  _db_dirs=""
+  _db_ext_dirs=""
   case "$_root" in
     /data/media/*)
-      [ -d "$_root/files" ] && [ ! -L "$_root/files" ] && _text_dirs="$_root/files" && _db_dirs="$_root/files"
+      [ -d "$_root/files" ] && [ ! -L "$_root/files" ] && _text_dirs="$_root/files" && _db_ext_dirs="$_root/files"
       ;;
     *)
       for _sub in shared_prefs files no_backup app_webview; do
         [ -d "$_root/$_sub" ] && [ ! -L "$_root/$_sub" ] && _text_dirs="${_text_dirs:+$_text_dirs }$_root/$_sub"
       done
-      for _sub in databases files no_backup app_webview; do
-        [ -d "$_root/$_sub" ] && [ ! -L "$_root/$_sub" ] && _db_dirs="${_db_dirs:+$_db_dirs }$_root/$_sub"
+      for _sub in files no_backup app_webview; do
+        [ -d "$_root/$_sub" ] && [ ! -L "$_root/$_sub" ] && _db_ext_dirs="${_db_ext_dirs:+$_db_ext_dirs }$_root/$_sub"
       done
       ;;
   esac
@@ -1195,7 +1278,11 @@ rewrite_paths() {
       [ -n "$_f" ] && [ -f "$_f" ] && [ ! -L "$_f" ] || continue
       assert_safe_dst_path "$_f"
       if is_binary_file "$_f"; then
-        log_file_only "SKIP binary file matching User $SRC path pattern: $_f"
+        if binary_grep_match "$DB_GREP_RE" "$_f"; then
+          log "WARNING: Binary config file contains User $SRC path strings (cannot safely patch with sed): ${_f#$_root/}"
+        else
+          log_file_only "SKIP binary file matching User $SRC path pattern: $_f"
+        fi
         continue
       fi
       _o_uid=$(stat -c '%u' "$_f" 2>/dev/null)
@@ -1215,16 +1302,47 @@ rewrite_paths() {
     rm -f "$_hits_file"
   fi
 
-  # 2. SQLite databases: never run raw sed; update via sqlite3 if available, else warn.
-  if [ -n "$_db_dirs" ]; then
-    _db_hits="$_rw_tmp/.rw_dbs.$$"
+  # 2. SQLite databases: check all non-sidecar files inside databases/ by header (handles extensionless Room DBs),
+  #    plus *.db/*.sqlite/*.sqlite3 inside files/, no_backup/, app_webview/. Never run raw sed.
+  _db_hits="$_rw_tmp/.rw_dbs.$$"
+  : > "$_db_hits"
+  case "$_root" in
+    /data/media/*) ;;
+    *)
+      if [ -d "$_root/databases" ] && [ ! -L "$_root/databases" ]; then
+        find "$_root/databases" -type f \
+          ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' \
+          >> "$_db_hits" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  if [ -n "$_db_ext_dirs" ]; then
     # shellcheck disable=SC2086
-    find $_db_dirs -type f \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' \) > "$_db_hits" 2>/dev/null || true
+    find $_db_ext_dirs -type f \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' \) >> "$_db_hits" 2>/dev/null || true
+  fi
+  if [ -s "$_db_hits" ]; then
     while IFS= read -r _db; do
       [ -n "$_db" ] && [ -f "$_db" ] && [ ! -L "$_db" ] || continue
+      is_sqlite_file "$_db" || continue
       rewrite_sqlite_db "$_db" "$CTX" "$DB_GREP_RE"
     done < "$_db_hits"
-    rm -f "$_db_hits"
+  fi
+  rm -f "$_db_hits"
+
+  # 3. Binary datastore/protobuf config files (e.g. Jetpack DataStore .preferences_pb):
+  #    scan NUL-stripped content and warn if $SRC paths exist since neither sed nor sqlite3 can patch them safely.
+  if [ -n "$_text_dirs" ]; then
+    _pb_hits="$_rw_tmp/.rw_pb.$$"
+    # shellcheck disable=SC2086
+    find $_text_dirs -type f \( -iname '*.preferences_pb' -o -iname '*.pb' \) -size -10485760c > "$_pb_hits" 2>/dev/null || true
+    while IFS= read -r _pb; do
+      [ -n "$_pb" ] && [ -f "$_pb" ] && [ ! -L "$_pb" ] || continue
+      is_sqlite_file "$_pb" && continue
+      if binary_grep_match "$DB_GREP_RE" "$_pb"; then
+        log "WARNING: Binary datastore/config contains User $SRC path strings (cannot safely patch with sed/sqlite3): ${_pb#$_root/}"
+      fi
+    done < "$_pb_hits"
+    rm -f "$_pb_hits"
   fi
 }
 

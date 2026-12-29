@@ -26,7 +26,7 @@ Each sync or backup set handles:
 | APK + splits | Base and split APKs from `pm path` | Optional on standalone backups; reinstalled on restore if missing |
 | Metadata | `.perms`, `.meta`, `.set` | Runtime permissions (granted and revoked, including custom permissions), AppOps (UID and package modes), read-only ABX SSAID capture, app version, `targetSdk`, installer, split count, and SHA-256 checksums |
 
-When copying or restoring across different user IDs, hardcoded user paths (unescaped, JSON-escaped `\/`, `file://`, `/mnt/user/<src>/emulated/<src>`, `/mnt/pass_through/<src>/emulated/<src>`, CE/DE/media/storage, and `/data/data/<pkg>` when `src=0`) are rewritten in text config files (`.xml`, `.json`, `.conf`, `.cfg`, `.ini`, `.prop`, `.properties`, `.txt`, `.prefs`) with binary-file skipping, safely updated in SQLite `TEXT` columns via `sqlite3` with WAL checkpointing (when `sqlite3` is available on `PATH`, module `bin/`, Termux, or root bins — never raw `sed`), and repointed in internal symlinks (including `/data/media/<src>`). Ownership (`chown`), installd cache GID (`+10000` / mode `2771`), modes, and SELinux contexts (including distinct per-file types remapped to the target MCS level) are re-applied for the target user (`user * 100000 + appId`).
+When copying or restoring across different user IDs, hardcoded user paths (unescaped, JSON-escaped `\/`, `file://`, `/mnt/user/<src>/emulated/<src>`, `/mnt/pass_through/<src>/emulated/<src>`, CE/DE/media/storage, and `/data/data/<pkg>` when `src=0`) are rewritten in text config files (`.xml`, `.json`, `.conf`, `.cfg`, `.ini`, `.prop`, `.properties`, `.txt`, `.prefs`) with binary-file skipping, safely updated in SQLite `TEXT` columns via `sqlite3` with WAL checkpointing (detecting extensionless Room DBs in `databases/` by their `SQLite format 3` header, using NUL-safe grep for Toybox, skipping virtual/FTS/RTree shadow tables, running per-table transactions with stderr logging — never raw `sed`), and repointed in internal symlinks (including `/data/media/<src>`). Binary datastore/protobuf files (such as `*.preferences_pb` and `*.pb`) are scanned NUL-safely and logged with a warning if source paths are found. Release zips bundle static `arm64-v8a` and `armeabi-v7a` `sqlite3` binaries under `bin/<abi>/sqlite3` (built from the official SQLite amalgamation with SHA3-256 verification), with fallback lookup to `PATH`, Termux, and root bins. Ownership (`chown`), installd cache GID (`+10000` / mode `2771`), modes, and SELinux contexts (including distinct per-file types remapped to the target MCS level) are re-applied for the target user (`user * 100000 + appId`).
 
 ## Safety model
 
@@ -87,7 +87,9 @@ Build a flashable zip locally (outputs `dist/user_app_sync-<version>.zip` and `.
 sh scripts/build.sh
 ```
 
-Pushing a tag matching `v*` (where the tag equals `version` in `module/module.prop`) triggers `.github/workflows/release.yml`, which runs tests, builds the zip, uploads artifacts, and publishes the GitHub Release.
+Release builds in `.github/workflows/release.yml` also run `sh scripts/build_sqlite3.sh` (requires Android NDK) to compile static `arm64-v8a` and `armeabi-v7a` `sqlite3` binaries into `module/bin/<abi>/sqlite3` before packaging.
+
+Pushing a tag matching `v*` (where the tag equals `version` in `module/module.prop`) triggers `.github/workflows/release.yml`, which runs tests, builds static Android `sqlite3` binaries, packages and verifies the zip, uploads artifacts, and publishes the GitHub Release.
 
 ## Repository layout
 
@@ -106,6 +108,7 @@ module/
     liquid.js        Floating bottom bar, cached glass lens maps, scoped scroll header
 scripts/
   build.sh           Flashable zip packager
+  build_sqlite3.sh   Static Android sqlite3 builder (arm64-v8a & armeabi-v7a)
 tests/
   test_safety.sh     Shell safety, helper, CLI contract, metadata, and JS syntax checks
 update.json          Root manager update manifest

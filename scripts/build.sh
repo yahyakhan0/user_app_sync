@@ -54,7 +54,7 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compressle
             zi.date_time = (2026, 1, 1, 0, 0, 0)
             zi.create_system = 3  # Unix
             zi.compress_type = zipfile.ZIP_DEFLATED
-            mode = 0o755 if rel.endswith(".sh") else 0o644
+            mode = 0o755 if (rel.endswith(".sh") or rel.startswith("bin/")) else 0o644
             zi.external_attr = (0o100000 | mode) << 16
             zf.writestr(zi, data)
 PYEOF

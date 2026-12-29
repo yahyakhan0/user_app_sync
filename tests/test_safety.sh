@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|run_sqlite3|find_sqlite3|is_binary_file|rewrite_sqlite_db|rewrite_paths|fix_links|ctx_of|own_tree|_probe_media_dir|_remap_borrowed_media_ctx|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|run_sqlite3|find_sqlite3|is_sqlite_file|binary_grep_match|is_binary_file|rewrite_sqlite_db|rewrite_paths|fix_links|ctx_of|own_tree|_probe_media_dir|_remap_borrowed_media_ctx|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -268,6 +268,72 @@ PYEOF
     ok "rewrite_sqlite_db safely checkpoints WAL and updates TEXT columns without touching BLOBs"
   else
     bad "rewrite_sqlite_db failed verification"
+  fi
+
+  # Test extensionless Room SQLite DB + WAL with leading NUL bytes, FTS5 virtual/shadow tables, and binary .preferences_pb warning
+  mkdir -p "$TMP_DIR/rw_room/databases" "$TMP_DIR/rw_room/files/datastore"
+  python3 - "$TMP_DIR/rw_room/databases/manager" "$TMP_DIR/rw_room/databases/manager-wal" "$TMP_DIR/rw_room/files/datastore/settings.preferences_pb" <<'PYEOF'
+import os, sqlite3, sys
+db_path, wal_path, pb_path = sys.argv[1], sys.argv[2], sys.argv[3]
+con = sqlite3.connect(db_path)
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("CREATE TABLE bundles (id INTEGER PRIMARY KEY, path TEXT, payload BLOB)")
+# Keep initial committed DB without the target path so only the WAL frame (with leading NUL bytes) contains it.
+con.execute("INSERT INTO bundles (path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_patch_bundles/a", b"\x00\x00/data/user/0/app.morphe.manager/blob"))
+con.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
+con.execute("INSERT INTO docs (body) VALUES (?)", ("/data/user/0/app.morphe.manager/fts_keep",))
+con.commit()
+# Write a second connection/uncheckpointed WAL row so manager-wal definitely holds data with NUL bytes.
+con.execute("INSERT INTO bundles (path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_original-apks/x.apk", b"\x00bin"))
+con.commit()
+# Do NOT truncate WAL on close (skip close checkpoint by using raw copy if needed; ensure WAL exists with NUL bytes).
+if not os.path.exists(wal_path) or os.path.getsize(wal_path) == 0:
+    with open(wal_path, "wb") as wf:
+        wf.write(b"\x00" * 64 + b"/data/user/0/app.morphe.manager/wal_only\x00")
+con.close()
+# Ensure a NUL byte exists before the path string inside the DB file and write a binary .preferences_pb file.
+with open(pb_path, "wb") as pf:
+    pf.write(b"\x0a\x00\x12\x2f/data/user/0/app.morphe.manager/files/datastore/key\x00")
+PYEOF
+  # Also place a non-SQLite sidecar/dummy file in databases/ to ensure it is cleanly skipped.
+  printf '\000\000not a db /data/user/0/app.morphe.manager/skip\n' > "$TMP_DIR/rw_room/databases/manager-journal"
+  printf 'plain text not sqlite\n' > "$TMP_DIR/rw_room/databases/readme"
+  ROOM_LOG="$TMP_DIR/room.log"
+  sh -c "
+    PKG='app.morphe.manager'; SRC=0; DST=10; PATCHED=0; DB_PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1010441; WORK='$TMP_DIR'
+    . '$TMP_DIR/helpers.sh'
+    log() { printf '%s\n' \"\$*\" >> '$ROOM_LOG'; }; log_file_only() { printf 'FILE:%s\n' \"\$*\" >> '$ROOM_LOG'; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'x'; }
+    chown() { :; }; chcon() { :; }
+    binary_grep_match '(/data/user/0/app\\.morphe\\.manager)' '$TMP_DIR/rw_room/databases/manager' || exit 10
+    is_sqlite_file '$TMP_DIR/rw_room/databases/manager' || exit 11
+    is_sqlite_file '$TMP_DIR/rw_room/databases/manager-wal' && exit 12
+    is_sqlite_file '$TMP_DIR/rw_room/databases/manager-journal' && exit 13
+    is_sqlite_file '$TMP_DIR/rw_room/databases/readme' && exit 14
+    rewrite_paths '$TMP_DIR/rw_room'
+    [ \"\$DB_PATCHED\" -eq 1 ] || { echo \"DB_PATCHED=\$DB_PATCHED\"; exit 15; }
+  "
+  if python3 - "$TMP_DIR/rw_room/databases/manager" "$ROOM_LOG" <<'PYEOF'
+import sqlite3, sys
+db_path, log_path = sys.argv[1], sys.argv[2]
+con = sqlite3.connect(db_path)
+rows = con.execute("SELECT id, path, payload FROM bundles ORDER BY id").fetchall()
+assert rows[0][1] == "/data/user/10/app.morphe.manager/app_patch_bundles/a", rows[0]
+assert rows[0][2] == b"\x00\x00/data/user/0/app.morphe.manager/blob", rows[0]
+assert rows[1][1] == "/data/user/10/app.morphe.manager/app_original-apks/x.apk", rows[1]
+fts_rows = con.execute("SELECT body FROM docs").fetchall()
+assert fts_rows[0][0] == "/data/user/0/app.morphe.manager/fts_keep", fts_rows
+con.close()
+log_txt = open(log_path, encoding="utf-8").read()
+assert "SKIP virtual table(s) in manager:" in log_txt and "docs" in log_txt, log_txt
+assert "SKIP virtual shadow table 'docs_content'" in log_txt, log_txt
+assert "WARNING: Binary datastore/config contains User 0 path strings" in log_txt and "settings.preferences_pb" in log_txt, log_txt
+assert "Updated 2 row(s) in SQLite DB manager" in log_txt, log_txt
+PYEOF
+  then
+    ok "rewrite_paths detects extensionless Room DB + WAL with NUL bytes, skips FTS5 virtual/shadow tables, and warns on .preferences_pb"
+  else
+    bad "extensionless Room DB / WAL / FTS5 / .preferences_pb test failed"
+    cat "$ROOM_LOG"
   fi
 fi
 
@@ -520,9 +586,12 @@ hotinstall_sh = open(os.path.join(repo_root, "module/hotinstall.sh"), encoding="
 assert "State:[[:space:]]*Z" in customize_sh and "tr '\\0' ' '" in customize_sh, "customize.sh lock check missing zombie/NUL guard"
 for sc in ("customize.sh", "hotinstall.sh", "uninstall.sh"):
     assert sc in hotinstall_sh, f"hotinstall.sh missing chmod for {sc}"
-for pat in (".se_types.*", ".sql_rw.*", ".rw_hits.*", ".rw_dbs.*", ".sync_perms.*"):
+for pat in (".se_types.*", ".sql_rw.*", ".sql_err.*", ".rw_hits.*", ".rw_dbs.*", ".rw_pb.*", ".sync_perms.*"):
     assert pat in sync_sh, f"sync.sh cleanup() missing {pat}"
 assert ":unlabeled:" in inspect_sh, "inspect.sh missing :unlabeled: SELinux filter"
+build_sh = open(os.path.join(repo_root, "scripts/build.sh"), encoding="utf-8").read()
+assert 'rel.startswith("bin/")' in build_sh, "build.sh must set 0755 on bin/ entries"
+assert 'find "$MODDIR/bin" -type f -exec chmod 0755' in hotinstall_sh, "hotinstall.sh must recursively chmod 0755 on bin/ files"
 print("CONTRACTS_OK")
 PYEOF
 then
@@ -606,11 +675,22 @@ if sh -c "
   TARGET_SDK=34
   TARGET_UID_NUM=1110123
   SRC=10; DST=11
-  # Test find_sqlite3 discovers MOD_DIR/bin/sqlite3 when absent from PATH
+  # Test find_sqlite3 discovers MOD_DIR/bin/<abi>/sqlite3 and falls back to MOD_DIR/bin/sqlite3 when absent from PATH
+  mkdir -p '$TMP_DIR/fakemod/bin/arm64-v8a'
+  printf '#!/bin/sh\necho "3.55.0"\n' > '$TMP_DIR/fakemod/bin/arm64-v8a/sqlite3'
+  chmod +x '$TMP_DIR/fakemod/bin/arm64-v8a/sqlite3'
   MOD_DIR='$TMP_DIR/fakemod'
+  SQLITE3_BIN=''
+  ORIG_PATH=\"\$PATH\"
+  PATH='/nonexistent'
+  uname() { echo 'aarch64'; }
+  [ \"\$(find_sqlite3)\" = '$TMP_DIR/fakemod/bin/arm64-v8a/sqlite3' ] || exit 20
+  PATH=\"\$ORIG_PATH\"
+  rm -rf '$TMP_DIR/fakemod/bin/arm64-v8a'
   SQLITE3_BIN=''
   PATH='/nonexistent'
   [ \"\$(find_sqlite3)\" = '$TMP_DIR/fakemod/bin/sqlite3' ] || exit 15
+  unset -f uname
   PATH='$TMP_DIR/fakebin:/usr/local/bin:/usr/bin:/bin'
 
   [ \"\$(ctx_of case_s0)\" = 'u:object_r:app_data_file:s0' ] || exit 1
