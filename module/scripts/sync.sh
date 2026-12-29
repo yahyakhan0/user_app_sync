@@ -76,13 +76,17 @@ valid_pkg() {
   esac
 }
 
-if [ "$MODE" = "batch" ]; then
-  SAFE_PKG="batch"
+if [ "$MODE" = "batch" ] || [ "$MODE" = "backup" ]; then
+  SAFE_PKG="${MODE}"
 else
   SAFE_PKG=$(echo "${PKG:-unknown}" | tr -cd 'a-zA-Z0-9._-')
   [ -z "$SAFE_PKG" ] && SAFE_PKG="unknown"
 fi
-SAFE_DST=$(echo "${DST:-x}" | tr -cd '0-9')
+if [ "$MODE" = "backup" ]; then
+  SAFE_DST=$(echo "${SRC:-x}" | tr -cd '0-9')
+else
+  SAFE_DST=$(echo "${DST:-x}" | tr -cd '0-9')
+fi
 [ -z "$SAFE_DST" ] && SAFE_DST="x"
 
 mkdir -p "$WORK" "$BACKUP_DIR" "$LOG_DIR"
@@ -206,7 +210,7 @@ assert_safe_dst_path() {
       ;;
   esac
   case "$P" in
-    "/data/user/$DST/$PKG"|"/data/user/$DST/$PKG/"*|"/data/user_de/$DST/$PKG"|"/data/user_de/$DST/$PKG/"*|"/data/media/$DST/Android/data/$PKG"|"/data/media/$DST/Android/data/$PKG/"*)
+    "/data/user/$DST/$PKG"|"/data/user/$DST/$PKG/"*|"/data/user_de/$DST/$PKG"|"/data/user_de/$DST/$PKG/"*|"/data/media/$DST/Android/data/$PKG"|"/data/media/$DST/Android/data/$PKG/"*|"/data/media/$DST/Android/obb/$PKG"|"/data/media/$DST/Android/obb/$PKG/"*|"/data/media/$DST/Android/media/$PKG"|"/data/media/$DST/Android/media/$PKG/"*)
       ;;
     *)
       fail "SAFETY ABORT: Path outside Target User $DST app sandbox ($P)."
@@ -223,11 +227,12 @@ check_free_space() {
   FREE_KB=$(avail_data_kb)
   [ -n "$FREE_KB" ] || return 0
   if [ "$FREE_KB" -lt "$NEED_KB" ] 2>/dev/null; then
-    fail "Insufficient free space on /data (${FREE_KB}KB available, need >= ${NEED_KB}KB). User $DST was not touched."
+    fail "Insufficient free space on /data (${FREE_KB}KB available, need >= ${NEED_KB}KB). No data was modified."
   fi
 }
 
 # Run "$2..." inside app dir $1 with the top-level entries worth keeping appended.
+# Exclusions inspired by Android-DataBackup (.ota, cache, code_cache, internal lib, Backup_*).
 # Returns 3 when there is nothing to keep.
 with_entries() {
   (
@@ -238,7 +243,8 @@ with_entries() {
     for e in * .[!.]* ..?*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$e" in
-        cache|code_cache) continue ;;
+        cache|code_cache|.ota) continue ;;
+        Backup_*) case "$SRC_DIR" in /data/media/*) continue ;; esac ;;
         lib) case "$SRC_DIR" in /data/media/*) ;; *) continue ;; esac ;;
         app_webview|no_backup) [ "$INC_VOLATILE" = "1" ] || continue ;;
       esac
@@ -355,8 +361,10 @@ fix_links() {
       "/data/user/$SRC/$PKG"|"/data/user/$SRC/$PKG/"*) NEW="$DST_CE${ABS#/data/user/$SRC/$PKG}" ;;
       "/data/user_de/$SRC/$PKG"|"/data/user_de/$SRC/$PKG/"*) NEW="$DST_DE${ABS#/data/user_de/$SRC/$PKG}" ;;
       "/data/media/$SRC/Android/data/$PKG"|"/data/media/$SRC/Android/data/$PKG/"*) NEW="$DST_EXT${ABS#/data/media/$SRC/Android/data/$PKG}" ;;
+      "/data/media/$SRC/Android/obb/$PKG"|"/data/media/$SRC/Android/obb/$PKG/"*) NEW="$DST_OBB${ABS#/data/media/$SRC/Android/obb/$PKG}" ;;
+      "/data/media/$SRC/Android/media/$PKG"|"/data/media/$SRC/Android/media/$PKG/"*) NEW="$DST_MEDIA${ABS#/data/media/$SRC/Android/media/$PKG}" ;;
       "/storage/emulated/$SRC/"*) NEW="/storage/emulated/$DST/${ABS#/storage/emulated/$SRC/}" ;;
-      "$DST_CE"|"$DST_CE/"*|"$DST_DE"|"$DST_DE/"*|"$DST_EXT"|"$DST_EXT/"*) continue ;;
+      "$DST_CE"|"$DST_CE/"*|"$DST_DE"|"$DST_DE/"*|"$DST_EXT"|"$DST_EXT/"*|"$DST_OBB"|"$DST_OBB/"*|"$DST_MEDIA"|"$DST_MEDIA/"*) continue ;;
       "/storage/emulated/$DST/"*|/storage/self/*|/sdcard|/sdcard/*) continue ;;
       /data/app/*|/system/*|/system_ext/*|/product/*|/vendor/*|/apex/*|/odm/*|/oem/*) continue ;;
     esac
@@ -391,25 +399,43 @@ own_tree() {
   done
 }
 
-save_target_perms() {
-  DUMP="$1"
-  OUT_FILE="$2"
+# Read-only SSAID capture (only for plaintext XML; safely skips Android 12+ binary ABX).
+read_ssaid_for_user() {
+  U_ID="$1"
+  F="/data/system/users/$U_ID/settings_ssaid.xml"
+  [ -f "$F" ] || return 0
+  head -c 5 "$F" 2>/dev/null | grep -q '<?xml' || return 0
+  grep -F "package=\"$PKG\"" "$F" 2>/dev/null | sed -n 's/.*value="\([0-9a-fA-F]\{1,\}\)".*/\1/p' | head -n 1
+}
+
+# Capture granted/denied runtime permissions, all explicit AppOps, and optional read-only SSAID.
+save_user_perms() {
+  U_ID="$1"
+  DUMP="$2"
+  OUT_FILE="$3"
   : > "$OUT_FILE"
-  printf '%s\n' "$DUMP" | awk -v u="User $DST:" '
+  printf '%s\n' "$DUMP" | awk -v u="User $U_ID:" '
     $0 ~ "^[[:space:]]*" u { in_u=1; next }
     in_u && /^[[:space:]]*User [0-9]+:/ { exit }
     in_u && /runtime permissions:/ { in_p=1; next }
     in_u && in_p && /^[[:space:]]*(install permissions|gids|sharedUser|overlay|Queries|declared permissions|requested permissions):/ { in_p=0; next }
-    in_u && in_p && /^[[:space:]]*[A-Za-z0-9_.]+\.permission\.[A-Za-z0-9_]+:/ && /granted=true/ {
-      gsub(/^[[:space:]]+/, ""); split($1, a, ":"); print "PERM|" a[1]
+    in_u && in_p && /^[[:space:]]*[A-Za-z0-9_.]+\.permission\.[A-Za-z0-9_]+:/ {
+      gsub(/^[[:space:]]+/, ""); split($1, a, ":");
+      if ($0 ~ /granted=true/) print "PERM|" a[1];
+      else if ($0 ~ /granted=false/) print "PERM_DENY|" a[1];
     }
   ' >> "$OUT_FILE"
-  for op in MANAGE_EXTERNAL_STORAGE REQUEST_INSTALL_PACKAGES; do
-    OP_DST=$(appops get --user "$DST" "$PKG" "$op" 2>&1)
-    if printf '%s\n' "$OP_DST" | grep -qw 'allow'; then
-      echo "APPOP|$op" >> "$OUT_FILE"
-    fi
-  done
+  appops get --user "$U_ID" "$PKG" 2>/dev/null | tr -d '\r' | awk '
+    /^No operations/ { next }
+    /^Uid mode:/ { sub(/^Uid mode:[[:space:]]*/, "") }
+    /^[A-Z0-9_]+:[[:space:]]*(allow|ignore|deny|foreground|errored)/ {
+      op = $1; sub(/:$/, "", op)
+      mode = $2; sub(/[;,].*$/, "", mode)
+      if (op != "" && mode ~ /^(allow|ignore|deny|foreground|errored)$/) print "APPOP|" op "|" mode
+    }
+  ' >> "$OUT_FILE"
+  CAP_SSAID=$(read_ssaid_for_user "$U_ID")
+  [ -n "$CAP_SSAID" ] && echo "SSAID|$CAP_SSAID" >> "$OUT_FILE"
   [ -s "$OUT_FILE" ] || rm -f "$OUT_FILE"
 }
 
@@ -417,36 +443,64 @@ restore_saved_perms() {
   PF="$1"
   [ -f "$PF" ] || return 0
   RESTORED_PERMS=0
-  while IFS='|' read -r kind val; do
+  REVOKED_PERMS=0
+  RESTORED_OPS=0
+  while IFS='|' read -r kind val extra; do
     case "$kind" in
       PERM)
         pm grant --user "$DST" "$PKG" "$val" >/dev/null 2>&1 && RESTORED_PERMS=$((RESTORED_PERMS + 1))
         ;;
+      PERM_DENY)
+        pm revoke --user "$DST" "$PKG" "$val" >/dev/null 2>&1 && REVOKED_PERMS=$((REVOKED_PERMS + 1))
+        ;;
       APPOP)
-        appops set --user "$DST" "$PKG" "$val" allow >/dev/null 2>&1 && log "Restored AppOp $val to User $DST"
+        OP_MODE="${extra:-allow}"
+        case "$OP_MODE" in
+          allow|ignore|deny|foreground|errored)
+            appops set --user "$DST" "$PKG" "$val" "$OP_MODE" >/dev/null 2>&1 && RESTORED_OPS=$((RESTORED_OPS + 1))
+            ;;
+        esac
+        ;;
+      SSAID)
+        log "NOTE: Saved SSAID (reference only, not modified): $val"
         ;;
     esac
   done < "$PF"
-  log "Restored $RESTORED_PERMS saved permission(s)."
+  log "Restored $RESTORED_PERMS granted perm(s), $REVOKED_PERMS revoked perm(s), $RESTORED_OPS AppOp(s)."
+}
+
+apply_media_attrs() {
+  DIR="$1"
+  PARENT="$2"
+  DEF_GID="$3"
+  LABEL="$4"
+  [ -d "$DIR" ] || return 0
+  assert_safe_dst_path "$DIR"
+  G=$(stat -c '%g' "$PARENT" 2>/dev/null)
+  [ -n "$G" ] && [ "$G" != "0" ] || G="$DEF_GID"
+  log "Detected $LABEL GID=$G"
+  chown -hRP "$TARGET_UID_NUM:$G" "$DIR"
+  find "$DIR" -type d -exec chmod 2770 {} +
+  find "$DIR" -type f -exec chmod 660 {} +
+  if [ "$SE_MODE" != "Disabled" ]; then
+    run_logged "restorecon $LABEL" restorecon -RF "$DIR" || true
+  fi
 }
 
 finish_tree_attrs() {
+  DO_EXT="${1:-0}"
+  DO_OBB="${2:-0}"
+  DO_MEDIA="${3:-0}"
   fix_links "$DST_CE"
   fix_links "$DST_DE"
   fix_links "$DST_EXT"
+  fix_links "$DST_OBB"
+  fix_links "$DST_MEDIA"
   own_tree "$DST_CE"
   own_tree "$DST_DE"
-  if [ "$1" = "1" ] && [ -d "$DST_EXT" ]; then
-    EXT_GID=$(stat -c '%g' "/data/media/$DST/Android/data" 2>/dev/null)
-    [ -n "$EXT_GID" ] && [ "$EXT_GID" != "0" ] || EXT_GID="ext_data_rw"
-    log "Detected Android/data GID=$EXT_GID"
-    chown -hRP "$TARGET_UID_NUM:$EXT_GID" "$DST_EXT"
-    find "$DST_EXT" -type d -exec chmod 2770 {} +
-    find "$DST_EXT" -type f -exec chmod 660 {} +
-    if [ "$SE_MODE" != "Disabled" ]; then
-      run_logged "restorecon Android/data" restorecon -RF "$DST_EXT" || true
-    fi
-  fi
+  [ "$DO_EXT" = "1" ] && apply_media_attrs "$DST_EXT" "/data/media/$DST/Android/data" "ext_data_rw" "Android/data"
+  [ "$DO_OBB" = "1" ] && apply_media_attrs "$DST_OBB" "/data/media/$DST/Android/obb" "ext_obb_rw" "Android/obb"
+  [ "$DO_MEDIA" = "1" ] && apply_media_attrs "$DST_MEDIA" "/data/media/$DST/Android/media" "media_rw" "Android/media"
 }
 
 rollback_prewipe() {
@@ -457,18 +511,23 @@ rollback_prewipe() {
   wipe_dir "$DST_CE"
   wipe_dir "$DST_DE"
   wipe_dir "$DST_EXT"
+  wipe_dir "$DST_OBB"
+  wipe_dir "$DST_MEDIA"
   restore_tree "$(part_file "$RB_PREFIX" ce)" "$DST_CE" || return 1
   restore_tree "$(part_file "$RB_PREFIX" de)" "$DST_DE" || return 1
   restore_tree "$(part_file "$RB_PREFIX" ext)" "$DST_EXT" || return 1
-  RB_EXT=0
-  [ -z "$(part_file "$RB_PREFIX" ext)" ] || RB_EXT=1
-  finish_tree_attrs "$RB_EXT"
+  restore_tree "$(part_file "$RB_PREFIX" obb)" "$DST_OBB" || return 1
+  restore_tree "$(part_file "$RB_PREFIX" media)" "$DST_MEDIA" || return 1
+  RB_EXT=0; [ -z "$(part_file "$RB_PREFIX" ext)" ] || RB_EXT=1
+  RB_OBB=0; [ -z "$(part_file "$RB_PREFIX" obb)" ] || RB_OBB=1
+  RB_MEDIA=0; [ -z "$(part_file "$RB_PREFIX" media)" ] || RB_MEDIA=1
+  finish_tree_attrs "$RB_EXT" "$RB_OBB" "$RB_MEDIA"
   restore_saved_perms "${RB_PREFIX}.perms"
   log "ROLLED BACK User $DST cleanly to pre-wipe backup."
   return 0
 }
 
-# $1 = copy (straight from User 0) | restore (backup set $2); $3 = rollback prefix
+# $1 = copy (straight from Source User $SRC) | restore (backup set $2); $3 = rollback prefix
 apply_data() {
   HOW="$1"
   SET_PREFIX="$2"
@@ -477,35 +536,59 @@ apply_data() {
   assert_safe_dst_path "$DST_CE"
   assert_safe_dst_path "$DST_DE"
   assert_safe_dst_path "$DST_EXT"
+  assert_safe_dst_path "$DST_OBB"
+  assert_safe_dst_path "$DST_MEDIA"
 
-  [ ! -L "$DST_CE" ] || fail "SAFETY ABORT: $DST_CE is a symlink."
-  [ ! -L "$DST_DE" ] || fail "SAFETY ABORT: $DST_DE is a symlink."
-  [ ! -L "$DST_EXT" ] || fail "SAFETY ABORT: $DST_EXT is a symlink."
+  for d in "$DST_CE" "$DST_DE" "$DST_EXT" "$DST_OBB" "$DST_MEDIA"; do
+    [ ! -L "$d" ] || fail "SAFETY ABORT: $d is a symlink."
+  done
 
-  # With Android/data sync off, set the target folder aside so pm clear cannot delete it.
+  # Set aside excluded external folders so pm clear cannot delete them.
   [ "$INC_EXT" = "1" ] || [ ! -d "$DST_EXT" ] || mv "$DST_EXT" "$DST_EXT.keep" || fail "Could not set aside Android/data. User $DST was not touched."
+  [ "$INC_OBB" = "1" ] || [ ! -d "$DST_OBB" ] || mv "$DST_OBB" "$DST_OBB.keep" || fail "Could not set aside Android/obb. User $DST was not touched."
+  [ "$INC_MEDIA" = "1" ] || [ ! -d "$DST_MEDIA" ] || mv "$DST_MEDIA" "$DST_MEDIA.keep" || fail "Could not set aside Android/media. User $DST was not touched."
   run_logged "pm clear user $DST" pm clear --user "$DST" "$PKG"
   CLEAR_RC=$?
   [ ! -d "$DST_EXT.keep" ] || { rm -rf "$DST_EXT"; mv "$DST_EXT.keep" "$DST_EXT"; }
+  [ ! -d "$DST_OBB.keep" ] || { rm -rf "$DST_OBB"; mv "$DST_OBB.keep" "$DST_OBB"; }
+  [ ! -d "$DST_MEDIA.keep" ] || { rm -rf "$DST_MEDIA"; mv "$DST_MEDIA.keep" "$DST_MEDIA"; }
   [ "$CLEAR_RC" -eq 0 ] || fail "pm clear failed."
   wipe_dir "$DST_CE"
   wipe_dir "$DST_DE"
   [ "$INC_EXT" != "1" ] || wipe_dir "$DST_EXT"
+  [ "$INC_OBB" != "1" ] || wipe_dir "$DST_OBB"
+  [ "$INC_MEDIA" != "1" ] || wipe_dir "$DST_MEDIA"
 
   OK=1
   HAS_EXT=0
+  HAS_OBB=0
+  HAS_MEDIA=0
   if [ "$HOW" = "copy" ]; then
     copy_tree "$SRC_CE" "$DST_CE" && copy_tree "$SRC_DE" "$DST_DE" || OK=0
     if [ "$OK" = "1" ] && [ "$INC_EXT" = "1" ]; then
       copy_tree "$SRC_EXT" "$DST_EXT" || OK=0
       HAS_EXT=1
     fi
+    if [ "$OK" = "1" ] && [ "$INC_OBB" = "1" ]; then
+      copy_tree "$SRC_OBB" "$DST_OBB" || OK=0
+      HAS_OBB=1
+    fi
+    if [ "$OK" = "1" ] && [ "$INC_MEDIA" = "1" ]; then
+      copy_tree "$SRC_MEDIA" "$DST_MEDIA" || OK=0
+      HAS_MEDIA=1
+    fi
   else
     A_EXT=$(part_file "$SET_PREFIX" ext)
+    A_OBB=$(part_file "$SET_PREFIX" obb)
+    A_MEDIA=$(part_file "$SET_PREFIX" media)
     restore_tree "$(part_file "$SET_PREFIX" ce)" "$DST_CE" \
       && restore_tree "$(part_file "$SET_PREFIX" de)" "$DST_DE" \
-      && restore_tree "$A_EXT" "$DST_EXT" || OK=0
+      && restore_tree "$A_EXT" "$DST_EXT" \
+      && restore_tree "$A_OBB" "$DST_OBB" \
+      && restore_tree "$A_MEDIA" "$DST_MEDIA" || OK=0
     [ -z "$A_EXT" ] || HAS_EXT=1
+    [ -z "$A_OBB" ] || HAS_OBB=1
+    [ -z "$A_MEDIA" ] || HAS_MEDIA=1
   fi
 
   if [ "$OK" != "1" ]; then
@@ -515,7 +598,7 @@ apply_data() {
     fail "Copy into User $DST failed."
   fi
 
-  finish_tree_attrs "$HAS_EXT"
+  finish_tree_attrs "$HAS_EXT" "$HAS_OBB" "$HAS_MEDIA"
 }
 
 rewrite_xml() {
@@ -546,6 +629,79 @@ rewrite_xml() {
   done
 }
 
+write_backup_meta() {
+  META_FILE="$1"
+  M_KIND="$2"
+  M_PKG="$3"
+  M_SRC_USER="$4"
+  M_APP_ID="$5"
+  M_VER="$6"
+  M_TS="$7"
+  M_PARTS="$8"
+  M_SSAID="${9:-}"
+  {
+    echo "kind=$M_KIND"
+    echo "pkg=$M_PKG"
+    echo "src_user=$M_SRC_USER"
+    echo "app_id=$M_APP_ID"
+    echo "version_name=$M_VER"
+    echo "ts=$M_TS"
+    echo "parts=$M_PARTS"
+    [ -n "$M_SSAID" ] && echo "ssaid=$M_SSAID"
+  } > "$META_FILE"
+}
+
+run_backup_pkg() {
+  PKG="$1"
+  ITEM_TS=$(date '+%Y%m%d_%H%M%S')
+  valid_pkg "$PKG" || fail "Invalid package name: $PKG"
+  pm list packages --user "$SRC" 2>/dev/null | tr -d '\r' | grep -qxF "package:$PKG" || fail "$PKG is not installed in User $SRC."
+
+  PKG_DUMP=$(dumpsys package "$PKG" 2>&1)
+  APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
+  [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
+  VER_NAME=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
+
+  SRC_CE="/data/user/$SRC/$PKG"
+  SRC_DE="/data/user_de/$SRC/$PKG"
+  SRC_EXT="/data/media/$SRC/Android/data/$PKG"
+  SRC_OBB="/data/media/$SRC/Android/obb/$PKG"
+  SRC_MEDIA="/data/media/$SRC/Android/media/$PKG"
+
+  if [ "$STOP_SRC" = "1" ]; then
+    run_logged "force-stop User $SRC app (opted in)" am force-stop --user "$SRC" "$PKG" || true
+    sleep 0.3
+  fi
+
+  NEED_KB=$(( $(tree_kb "$SRC_CE") + $(tree_kb "$SRC_DE") ))
+  [ "$INC_EXT" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_EXT") ))
+  [ "$INC_OBB" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_OBB") ))
+  [ "$INC_MEDIA" != "1" ] || NEED_KB=$(( NEED_KB + $(tree_kb "$SRC_MEDIA") ))
+  [ "$NEED_KB" -gt 0 ] || has_files "$SRC_CE" || has_files "$SRC_DE" || fail "User $SRC has no app data to back up for $PKG."
+  check_free_space $(( NEED_KB + 65536 ))
+
+  B="$BACKUP_DIR/${PKG}_u${SRC}_backup_${ITEM_TS}"
+  log "Backing up $PKG from User $SRC (read-only) -> ${B##*/} (~$(( NEED_KB / 1024 )) MB)..."
+  backup_tree "CE internal data" "$SRC_CE" "${B}_ce.tar"
+  backup_tree "DE device-protected data" "$SRC_DE" "${B}_de.tar"
+  [ "$INC_EXT" != "1" ] || backup_tree "Android/data" "$SRC_EXT" "${B}_ext.tar"
+  [ "$INC_OBB" != "1" ] || backup_tree "Android/obb" "$SRC_OBB" "${B}_obb.tar"
+  [ "$INC_MEDIA" != "1" ] || backup_tree "Android/media" "$SRC_MEDIA" "${B}_media.tar"
+
+  PARTS=""
+  for part in ce de ext obb media; do
+    [ -f "${B}_$part.tar" ] && PARTS="${PARTS:+$PARTS }$part"
+  done
+  [ -n "$PARTS" ] || fail "Nothing was backed up for $PKG."
+  echo "$PARTS" > "$B.set"
+  save_user_perms "$SRC" "$PKG_DUMP" "${B}.perms"
+  CAP_SSAID=$(grep '^SSAID|' "${B}.perms" 2>/dev/null | head -n 1 | cut -d'|' -f2)
+  write_backup_meta "${B}.meta" "backup" "$PKG" "$SRC" "$APP_ID" "${VER_NAME:-unknown}" "$ITEM_TS" "$PARTS" "$CAP_SSAID"
+  log "Backup set saved: ${B##*/}.set [$PARTS] (perms/AppOps captured)."
+}
+
 run_one_pkg() {
   PKG="$1"
   ITEM_MODE="$2"
@@ -573,24 +729,27 @@ run_one_pkg() {
 
   PKG_DUMP=$(dumpsys package "$PKG" 2>&1)
   log_file_only "--- DUMPSYS PACKAGE SNIPPET ($PKG) ---"
-  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|User '"${SRC:-0}"':|User '"$DST"':|installed=' | head -n 30)"
+  log_file_only "$(printf '%s\n' "$PKG_DUMP" | grep -E 'appId=|userId=|codePath=|versionName=|User '"${SRC:-0}"':|User '"$DST"':|installed=' | head -n 30)"
 
   APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*appId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   [ -z "$APP_ID" ] && APP_ID=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1)
   echo "$APP_ID" | grep -qE '^[0-9]+$' || fail "Could not determine appId for $PKG."
   [ "$APP_ID" -ge 10000 ] || fail "Refusing system-UID package ($PKG, appId=$APP_ID < 10000)."
+  VER_NAME=$(printf '%s\n' "$PKG_DUMP" | sed -n 's/.*versionName=\([^[:space:]]*\).*/\1/p' | head -n 1)
 
-  SRC_CE=""
-  SRC_DE=""
-  SRC_EXT=""
+  SRC_CE=""; SRC_DE=""; SRC_EXT=""; SRC_OBB=""; SRC_MEDIA=""
   if [ "$ITEM_MODE" = "sync" ]; then
     SRC_CE="/data/user/$SRC/$PKG"
     SRC_DE="/data/user_de/$SRC/$PKG"
     SRC_EXT="/data/media/$SRC/Android/data/$PKG"
+    SRC_OBB="/data/media/$SRC/Android/obb/$PKG"
+    SRC_MEDIA="/data/media/$SRC/Android/media/$PKG"
   fi
   DST_CE="/data/user/$DST/$PKG"
   DST_DE="/data/user_de/$DST/$PKG"
   DST_EXT="/data/media/$DST/Android/data/$PKG"
+  DST_OBB="/data/media/$DST/Android/obb/$PKG"
+  DST_MEDIA="/data/media/$DST/Android/media/$PKG"
 
   APP_NUM=$((APP_ID - 10000))
   TARGET_UID_NUM=$((DST * 100000 + APP_ID))
@@ -602,14 +761,15 @@ run_one_pkg() {
   SE_MODE=$(getenforce 2>/dev/null || echo "Unknown")
   log "Verified $PKG | appId=$APP_ID | Target UID=$TARGET_UID_NAME ($TARGET_UID_NUM) | SELinux=$SE_MODE"
 
-  assert_safe_dst_path "$DST_CE"
-  assert_safe_dst_path "$DST_DE"
-  assert_safe_dst_path "$DST_EXT"
+  for d in "$DST_CE" "$DST_DE" "$DST_EXT" "$DST_OBB" "$DST_MEDIA"; do
+    assert_safe_dst_path "$d"
+  done
 
   check_free_space 65536
 
   B=""
   PREWIPE_CREATED=""
+  ORIG_BACKUP_USER=""
 
   if [ "$ITEM_MODE" = "sync" ]; then
     log_file_only "--- PRE-SYNC SOURCE USER $SRC CONTENTS (READ-ONLY) ---"
@@ -622,7 +782,10 @@ run_one_pkg() {
     fi
     sleep 0.3
 
-    if ! has_files "$SRC_CE" && ! has_files "$SRC_DE" && ! { [ "$INC_EXT" = "1" ] && has_files "$SRC_EXT"; }; then
+    if ! has_files "$SRC_CE" && ! has_files "$SRC_DE" \
+      && ! { [ "$INC_EXT" = "1" ] && has_files "$SRC_EXT"; } \
+      && ! { [ "$INC_OBB" = "1" ] && has_files "$SRC_OBB"; } \
+      && ! { [ "$INC_MEDIA" = "1" ] && has_files "$SRC_MEDIA"; }; then
       fail "Source User $SRC has no app data to copy for $PKG, so User $DST was not wiped."
     fi
     if [ "$INC_EXT" = "1" ] && has_files "$SRC_EXT" && [ ! -d "/data/media/$DST/Android/data" ]; then
@@ -636,11 +799,32 @@ run_one_pkg() {
       log "$PKG is already installed in User $DST."
     fi
   else
-    B="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}"
-    [ -f "$B.set" ] || fail "No complete backup set found for $ITEM_RESTORE_TS."
+    # Resolve backup set: explicit BACKUP_BASE enables cross-user restore from any user's backup!
+    if [ -n "$BACKUP_BASE" ]; then
+      BASE_ONLY="${BACKUP_BASE##*/}"
+      echo "$BASE_ONLY" | grep -qxE '[A-Za-z0-9._-]+\.set' || fail "Invalid backup set name."
+      B="$BACKUP_DIR/${BASE_ONLY%.set}"
+    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}.set" ]; then
+      B="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_RESTORE_TS}"
+    elif [ -f "$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}.set" ]; then
+      B="$BACKUP_DIR/${PKG}_u${DST}_backup_${ITEM_RESTORE_TS}"
+    else
+      B=""
+    fi
+    [ -n "$B" ] && [ -f "$B.set" ] || fail "No complete backup set found for $ITEM_RESTORE_TS."
+    if [ -f "${B}.meta" ]; then
+      ORIG_BACKUP_USER=$(sed -n 's/^src_user=\([0-9][0-9]*\)$/\1/p' "${B}.meta" | head -n 1)
+    fi
+    if [ -z "$ORIG_BACKUP_USER" ]; then
+      B_NAME="${B##*/}"
+      B_LEFT="${B_NAME%_backup_*}"
+      B_LEFT="${B_LEFT%_prewipe_*}"
+      ORIG_BACKUP_USER="${B_LEFT##*_u}"
+    fi
+    valid_uid "$ORIG_BACKUP_USER" && SRC="$ORIG_BACKUP_USER"
     for part in $(cat "$B.set"); do
       case "$part" in
-        ce|de|ext) ;;
+        ce|de|ext|obb|media) ;;
         *) fail "Corrupt backup set metadata ($part). Nothing was changed." ;;
       esac
       F=$(part_file "$B" "$part")
@@ -649,28 +833,34 @@ run_one_pkg() {
     if [ -n "$(part_file "$B" ext)" ] && [ ! -d "/data/media/$DST/Android/data" ]; then
       fail "/data/media/$DST/Android/data is missing. Open User $DST once, then retry. App data was not touched."
     fi
+    if [ -n "$(part_file "$B" obb)" ]; then mkdir -p "/data/media/$DST/Android/obb" 2>/dev/null || true; fi
+    if [ -n "$(part_file "$B" media)" ]; then mkdir -p "/data/media/$DST/Android/media" 2>/dev/null || true; fi
     run_logged "stop target" am force-stop --user "$DST" "$PKG" || true
   fi
 
   if [ "$BACKUP_TARGET" = "1" ]; then
-    B="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_TS}"
+    RB="$BACKUP_DIR/${PKG}_u${DST}_prewipe_${ITEM_TS}"
     WANT_VOLATILE="$INC_VOLATILE"
     INC_VOLATILE=1
-    if has_files "$DST_CE" || has_files "$DST_DE" || has_files "$DST_EXT"; then
-      check_free_space $(( $(tree_kb "$DST_CE") + $(tree_kb "$DST_DE") + $(tree_kb "$DST_EXT") + 65536 ))
-      backup_tree "Target internal data" "$DST_CE" "${B}_ce.tar"
-      backup_tree "Target device-protected data" "$DST_DE" "${B}_de.tar"
-      backup_tree "Target Android/data" "$DST_EXT" "${B}_ext.tar"
+    if has_files "$DST_CE" || has_files "$DST_DE" || has_files "$DST_EXT" || has_files "$DST_OBB" || has_files "$DST_MEDIA"; then
+      check_free_space $(( $(tree_kb "$DST_CE") + $(tree_kb "$DST_DE") + $(tree_kb "$DST_EXT") + $(tree_kb "$DST_OBB") + $(tree_kb "$DST_MEDIA") + 65536 ))
+      backup_tree "Target internal data" "$DST_CE" "${RB}_ce.tar"
+      backup_tree "Target device-protected data" "$DST_DE" "${RB}_de.tar"
+      backup_tree "Target Android/data" "$DST_EXT" "${RB}_ext.tar"
+      backup_tree "Target Android/obb" "$DST_OBB" "${RB}_obb.tar"
+      backup_tree "Target Android/media" "$DST_MEDIA" "${RB}_media.tar"
     fi
     INC_VOLATILE="$WANT_VOLATILE"
     PARTS=""
-    for part in ce de ext; do
-      [ -f "${B}_$part.tar" ] && PARTS="$PARTS $part"
+    for part in ce de ext obb media; do
+      [ -f "${RB}_$part.tar" ] && PARTS="${PARTS:+$PARTS }$part"
     done
     if [ -n "$PARTS" ]; then
-      echo "$PARTS" > "$B.set"
-      save_target_perms "$PKG_DUMP" "${B}.perms"
-      PREWIPE_CREATED="$B"
+      echo "$PARTS" > "$RB.set"
+      save_user_perms "$DST" "$PKG_DUMP" "${RB}.perms"
+      CAP_SSAID=$(grep '^SSAID|' "${RB}.perms" 2>/dev/null | head -n 1 | cut -d'|' -f2)
+      write_backup_meta "${RB}.meta" "prewipe" "$PKG" "$DST" "$APP_ID" "${VER_NAME:-unknown}" "$ITEM_TS" "$PARTS" "$CAP_SSAID"
+      PREWIPE_CREATED="$RB"
     fi
   fi
 
@@ -678,8 +868,10 @@ run_one_pkg() {
   if [ "$ITEM_MODE" = "sync" ]; then
     COPY_KB=$(( $(tree_kb "$SRC_CE") + $(tree_kb "$SRC_DE") ))
     [ "$INC_EXT" != "1" ] || COPY_KB=$(( COPY_KB + $(tree_kb "$SRC_EXT") ))
+    [ "$INC_OBB" != "1" ] || COPY_KB=$(( COPY_KB + $(tree_kb "$SRC_OBB") ))
+    [ "$INC_MEDIA" != "1" ] || COPY_KB=$(( COPY_KB + $(tree_kb "$SRC_MEDIA") ))
   else
-    for part in ce de ext; do
+    for part in ce de ext obb media; do
       F=$(part_file "$B" "$part")
       [ -z "$F" ] || COPY_KB=$(( COPY_KB + $(du -sk "$F" | awk '{print $1}') * 2 ))
     done
@@ -690,10 +882,11 @@ run_one_pkg() {
     log "Copying ~$(( COPY_KB / 1024 )) MB from User $SRC -> User $DST..."
     apply_data copy "" "$PREWIPE_CREATED"
   else
+    log "Restoring ${B##*/} (origin User ${SRC:-?}) -> User $DST..."
     apply_data restore "$B" ""
   fi
 
-  if [ "$FIX_XML" = "1" ]; then
+  if [ "$FIX_XML" = "1" ] && [ -n "$SRC" ] && [ "$SRC" != "$DST" ]; then
     PATCHED=0
     rewrite_xml "$DST_CE"
     rewrite_xml "$DST_DE"
@@ -703,33 +896,11 @@ run_one_pkg() {
   if [ "$ITEM_MODE" = "restore" ]; then
     restore_saved_perms "${B}.perms"
   elif [ "$COPY_PERMS" = "1" ]; then
-    log "Mirroring runtime permissions from User $SRC to User $DST..."
-    GRANTED_COUNT=0
-    PERMS=$(printf '%s\n' "$PKG_DUMP" | awk -v u="User $SRC:" '
-      $0 ~ "^[[:space:]]*" u { in_u=1; next }
-      in_u && /^[[:space:]]*User [0-9]+:/ { exit }
-      in_u && /runtime permissions:/ { in_p=1; next }
-      in_u && in_p && /^[[:space:]]*(install permissions|gids|sharedUser|overlay|Queries|declared permissions|requested permissions):/ { in_p=0; next }
-      in_u && in_p && /^[[:space:]]*[A-Za-z0-9_.]+\.permission\.[A-Za-z0-9_]+:/ && /granted=true/ {
-        gsub(/^[[:space:]]+/, ""); split($1, a, ":"); print a[1]
-      }
-    ')
-    for perm in $PERMS; do
-      if pm grant --user "$DST" "$PKG" "$perm" >/dev/null 2>&1; then
-        GRANTED_COUNT=$((GRANTED_COUNT + 1))
-        log_file_only "  GRANTED: $perm"
-      else
-        log_file_only "  SKIPPED (non-grantable/default): $perm"
-      fi
-    done
-    for op in MANAGE_EXTERNAL_STORAGE REQUEST_INSTALL_PACKAGES; do
-      OP_SRC=$(appops get --user "$SRC" "$PKG" "$op" 2>&1)
-      log_file_only "  AppOp User $SRC $op: $OP_SRC"
-      if printf '%s\n' "$OP_SRC" | grep -qw 'allow'; then
-        appops set --user "$DST" "$PKG" "$op" allow >/dev/null 2>&1 && log "Granted AppOp $op to User $DST"
-      fi
-    done
-    log "Mirrored $GRANTED_COUNT runtime permission(s)."
+    log "Mirroring runtime permissions & AppOps from User $SRC to User $DST..."
+    TMP_PERMS="$WORK/.sync_perms.$$"
+    save_user_perms "$SRC" "$PKG_DUMP" "$TMP_PERMS"
+    restore_saved_perms "$TMP_PERMS"
+    rm -f "$TMP_PERMS"
   fi
 
   log_file_only "--- POST-SYNC TOP LEVEL (ls -laZ) ---"
@@ -747,7 +918,7 @@ run_one_pkg() {
 
 log "=== DEBUG ${MODE} LOG: $(date '+%Y-%m-%d %H:%M:%S') ==="
 log "Log file: $RUN_LOG"
-log "Args: MODE=$MODE PKG=${PKG:-batch($#)} SRC=$SRC DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS"
+log "Args: MODE=$MODE PKG=${PKG:-$MODE($#)} SRC=$SRC DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT INC_OBB=$INC_OBB INC_MEDIA=$INC_MEDIA FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS $BACKUP_BASE"
 log_file_only "--- ENV SNAPSHOT ---"
 log_file_only "id: $(id 2>&1)"
 log_file_only "uname: $(uname -a 2>&1)"
@@ -755,8 +926,12 @@ log_file_only "device: $(getprop ro.product.model) | Android $(getprop ro.build.
 log_file_only "selinux: $(getenforce 2>&1)"
 log_file_only "PATH: $PATH"
 
-valid_uid "$DST" || fail "SAFETY ABORT: Target must be a valid Android user ID (got '$DST')."
-if [ "$MODE" != "restore" ]; then
+if [ "$MODE" = "backup" ]; then
+  valid_uid "$SRC" || fail "SAFETY ABORT: Source must be a valid Android user ID (got '$SRC')."
+elif [ "$MODE" = "restore" ]; then
+  valid_uid "$DST" || fail "SAFETY ABORT: Target must be a valid Android user ID (got '$DST')."
+else
+  valid_uid "$DST" || fail "SAFETY ABORT: Target must be a valid Android user ID (got '$DST')."
   valid_uid "$SRC" || fail "SAFETY ABORT: Source must be a valid Android user ID (got '$SRC')."
   [ "$SRC" != "$DST" ] || fail "SAFETY ABORT: Source User $SRC and Target User $DST cannot be the same. Source is strictly read-only."
 fi
@@ -766,7 +941,46 @@ DU_OUT=$(dumpsys user 2>/dev/null)
 log_file_only "--- PM LIST USERS ---"
 log_file_only "$USERS_OUT"
 
-if [ "$MODE" = "batch" ]; then
+if [ "$MODE" = "backup" ]; then
+  [ $# -gt 0 ] || fail "No packages specified for backup."
+  for p in "$@"; do
+    valid_pkg "$p" || fail "Invalid package name in backup: $p"
+  done
+  check_user_unlocked "$SRC" "$USERS_OUT" "$DU_OUT" || fail "User $SRC is not running/unlocked."
+
+  TOTAL=$#
+  IDX=0
+  OK_CNT=0
+  FAIL_CNT=0
+  FAILED_LIST=""
+
+  log "Starting standalone backup of $TOTAL app(s) from User $SRC (strictly read-only)."
+  for p in "$@"; do
+    IDX=$((IDX + 1))
+    log "=== [$IDX/$TOTAL] Backing up $p ==="
+    if (
+      IN_ITEM_SUBSHELL=1
+      trap - EXIT INT TERM
+      run_backup_pkg "$p"
+    ); then
+      OK_CNT=$((OK_CNT + 1))
+      log "=== [$IDX/$TOTAL] OK: $p ==="
+    else
+      FAIL_CNT=$((FAIL_CNT + 1))
+      FAILED_LIST="${FAILED_LIST:+$FAILED_LIST, }$p"
+      log "=== [$IDX/$TOTAL] FAILED/SKIPPED: $p ==="
+    fi
+  done
+
+  log "Debug log saved: $RUN_LOG"
+  if [ "$FAIL_CNT" -eq 0 ]; then
+    log "Backup complete! $OK_CNT/$TOTAL app(s) backed up cleanly from User $SRC."
+    echo "DONE" > "$STATUS"
+  else
+    log "Backup finished with errors: $OK_CNT succeeded, $FAIL_CNT failed ($FAILED_LIST)."
+    echo "FAILED" > "$STATUS"
+  fi
+elif [ "$MODE" = "batch" ]; then
   [ $# -gt 0 ] || fail "No packages specified for batch sync."
   for p in "$@"; do
     valid_pkg "$p" || fail "Invalid package name in batch: $p"

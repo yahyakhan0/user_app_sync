@@ -146,16 +146,20 @@ case "$CMD" in
     SRC_CE_SZ=$(du -sh "/data/user/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
     SRC_DE_SZ=$(du -sh "/data/user_de/$SRC/$PKG" 2>/dev/null | awk '{print $1}')
     SRC_EXT_SZ=$(du -sh "/data/media/$SRC/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_OBB_SZ=$(du -sh "/data/media/$SRC/Android/obb/$PKG" 2>/dev/null | awk '{print $1}')
+    SRC_MEDIA_SZ=$(du -sh "/data/media/$SRC/Android/media/$PKG" 2>/dev/null | awk '{print $1}')
     DST_CE_SZ=$(du -sh "/data/user/$DST/$PKG" 2>/dev/null | awk '{print $1}')
     DST_DE_SZ=$(du -sh "/data/user_de/$DST/$PKG" 2>/dev/null | awk '{print $1}')
     DST_EXT_SZ=$(du -sh "/data/media/$DST/Android/data/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_OBB_SZ=$(du -sh "/data/media/$DST/Android/obb/$PKG" 2>/dev/null | awk '{print $1}')
+    DST_MEDIA_SZ=$(du -sh "/data/media/$DST/Android/media/$PKG" 2>/dev/null | awk '{print $1}')
 
     KEYSTORE_WARN=0
     if ls "/data/user/$SRC/$PKG/shared_prefs/" 2>/dev/null | grep -qiE 'crypto|encrypt|tink|keystore|security|masterkey'; then
       KEYSTORE_WARN=1
     fi
 
-    dbg "app_info pkg=$PKG src=$SRC dst=$DST appId=$APP_ID in_dst=$IN_DST src_ce=${SRC_CE_SZ:-0} src_de=${SRC_DE_SZ:-0} src_ext=${SRC_EXT_SZ:-0} ks=$KEYSTORE_WARN"
+    dbg "app_info pkg=$PKG src=$SRC dst=$DST appId=$APP_ID in_dst=$IN_DST src_ce=${SRC_CE_SZ:-0} src_de=${SRC_DE_SZ:-0} src_ext=${SRC_EXT_SZ:-0} src_obb=${SRC_OBB_SZ:-0} src_media=${SRC_MEDIA_SZ:-0} ks=$KEYSTORE_WARN"
 
     echo "SRC_USER=$SRC"
     echo "DST_USER=$DST"
@@ -167,9 +171,13 @@ case "$CMD" in
     echo "SRC_CE_SZ=${SRC_CE_SZ:-0}"
     echo "SRC_DE_SZ=${SRC_DE_SZ:-0}"
     echo "SRC_EXT_SZ=${SRC_EXT_SZ:-0}"
+    echo "SRC_OBB_SZ=${SRC_OBB_SZ:-0}"
+    echo "SRC_MEDIA_SZ=${SRC_MEDIA_SZ:-0}"
     echo "DST_CE_SZ=${DST_CE_SZ:-0}"
     echo "DST_DE_SZ=${DST_DE_SZ:-0}"
     echo "DST_EXT_SZ=${DST_EXT_SZ:-0}"
+    echo "DST_OBB_SZ=${DST_OBB_SZ:-0}"
+    echo "DST_MEDIA_SZ=${DST_MEDIA_SZ:-0}"
     echo "KEYSTORE_WARN=$KEYSTORE_WARN"
     ;;
 
@@ -216,19 +224,33 @@ case "$CMD" in
       [ -f "$path" ] || continue
       base="${path##*/}"
       noext="${base%.set}"
-      ts="${noext##*_prewipe_}"
-      left="${noext%_prewipe_*}"
-      dst="${left##*_u}"
+      kind=""
+      ts=""
+      left=""
+      case "$noext" in
+        *_backup_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9])
+          kind="backup"
+          ts="${noext##*_backup_}"
+          left="${noext%_backup_*}"
+          ;;
+        *_prewipe_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9])
+          kind="prewipe"
+          ts="${noext##*_prewipe_}"
+          left="${noext%_prewipe_*}"
+          ;;
+        *) continue ;;
+      esac
+      uid="${left##*_u}"
       pkg="${left%_u*}"
       valid_pkg "$pkg" || continue
-      valid_uid "$dst" || continue
+      valid_uid "$uid" || continue
       echo "$ts" | grep -qxE '[0-9]{8}_[0-9]{6}' || continue
       parts=$(tr -s ' ' < "$path" | sed 's/^ //; s/ $//')
       tot_files=""
       clean_parts=""
       for p in $parts; do
         case "$p" in
-          ce|de|ext)
+          ce|de|ext|obb|media)
             clean_parts="${clean_parts:+$clean_parts }$p"
             for f in "${BACKUP_DIR}/${noext}_${p}.tar" "${BACKUP_DIR}/${noext}_${p}.tar.gz"; do
               [ -f "$f" ] && tot_files="$tot_files $f"
@@ -237,8 +259,9 @@ case "$CMD" in
         esac
       done
       [ -f "${BACKUP_DIR}/${noext}.perms" ] && tot_files="$tot_files ${BACKUP_DIR}/${noext}.perms"
+      [ -f "${BACKUP_DIR}/${noext}.meta" ] && tot_files="$tot_files ${BACKUP_DIR}/${noext}.meta"
       sz=$(du -ch "$path" $tot_files 2>/dev/null | tail -n 1 | awk '{print $1}')
-      echo "SET|$pkg|$dst|$ts|$clean_parts|${sz:-0}|$dt|$base"
+      echo "SET|$pkg|$uid|$ts|$clean_parts|${sz:-0}|$dt|$base|$kind"
     done
     ls -lht "$BACKUP_DIR"/*.tar.gz 2>/dev/null | awk '{
       dt = ($6 ~ /^[0-9]{4}-/) ? ($6 " " $7) : ($6 " " $7 " " $8)
@@ -248,7 +271,7 @@ case "$CMD" in
       base="${path##*/}"
       echo "$base" | grep -qxE '[A-Za-z0-9._-]+\.tar\.gz' || continue
       case "$base" in
-        *_prewipe_*.tar.gz) continue ;;
+        *_prewipe_*.tar.gz|*_backup_*.tar.gz) continue ;;
       esac
       echo "TAR|$base|$sz|$dt"
     done
@@ -261,7 +284,12 @@ case "$CMD" in
       *.set)
         echo "$BASE" | grep -qxE '[A-Za-z0-9._-]+\.set' || exit 1
         PREFIX="${BASE%.set}"
-        rm -f "$BACKUP_DIR/$BASE" "$BACKUP_DIR/${PREFIX}_ce.tar.gz" "$BACKUP_DIR/${PREFIX}_de.tar.gz" "$BACKUP_DIR/${PREFIX}_ext.tar.gz" "$BACKUP_DIR/${PREFIX}.perms" "$BACKUP_DIR/${PREFIX}_ce.tar" "$BACKUP_DIR/${PREFIX}_de.tar" "$BACKUP_DIR/${PREFIX}_ext.tar"
+        rm -f "$BACKUP_DIR/$BASE" "$BACKUP_DIR/${PREFIX}.perms" "$BACKUP_DIR/${PREFIX}.meta" \
+          "$BACKUP_DIR/${PREFIX}_ce.tar" "$BACKUP_DIR/${PREFIX}_ce.tar.gz" \
+          "$BACKUP_DIR/${PREFIX}_de.tar" "$BACKUP_DIR/${PREFIX}_de.tar.gz" \
+          "$BACKUP_DIR/${PREFIX}_ext.tar" "$BACKUP_DIR/${PREFIX}_ext.tar.gz" \
+          "$BACKUP_DIR/${PREFIX}_obb.tar" "$BACKUP_DIR/${PREFIX}_obb.tar.gz" \
+          "$BACKUP_DIR/${PREFIX}_media.tar" "$BACKUP_DIR/${PREFIX}_media.tar.gz"
         dbg "delete_backup set=$BASE"
         ;;
       *.tar.gz)

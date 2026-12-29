@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|rewrite_xml|fix_links)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|rewrite_xml|fix_links)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -49,7 +49,7 @@ for u in "" 00 01 010 -1 abc "10 11"; do
   if valid_uid "\$u"; then echo "valid_uid accepted bad \$u"; exit 1; fi
 done
 
-# Test assert_safe_dst_path across dynamic pairs
+# Test assert_safe_dst_path across dynamic pairs including OBB and media
 PKG="com.example.app"
 MODE="sync"
 
@@ -58,6 +58,8 @@ SRC=0; DST=11
 (assert_safe_dst_path "/data/user/11/\$PKG") || exit 1
 (assert_safe_dst_path "/data/user_de/11/\$PKG/files") || exit 1
 (assert_safe_dst_path "/data/media/11/Android/data/\$PKG") || exit 1
+(assert_safe_dst_path "/data/media/11/Android/obb/\$PKG") || exit 1
+(assert_safe_dst_path "/data/media/11/Android/media/\$PKG") || exit 1
 
 # Valid: 10 -> 11
 SRC=10; DST=11
@@ -72,6 +74,8 @@ SRC=0; DST=11
 (assert_safe_dst_path "/data/user/0/\$PKG") >/dev/null 2>&1 && exit 2
 (assert_safe_dst_path "/data/user_de/0/\$PKG") >/dev/null 2>&1 && exit 2
 (assert_safe_dst_path "/data/media/0/Android/data/\$PKG") >/dev/null 2>&1 && exit 2
+(assert_safe_dst_path "/data/media/0/Android/obb/\$PKG") >/dev/null 2>&1 && exit 2
+(assert_safe_dst_path "/data/media/0/Android/media/\$PKG") >/dev/null 2>&1 && exit 2
 (assert_safe_dst_path "/data/data/\$PKG") >/dev/null 2>&1 && exit 2
 
 SRC=10; DST=11
@@ -96,12 +100,12 @@ echo "HELPERS_OK"
 EOF
 
 if OUT=$(sh "$TMP_DIR/driver.sh" 2>&1) && echo "$OUT" | grep -q "HELPERS_OK"; then
-  ok "valid_uid & assert_safe_dst_path (0->11, 10->11, 11->0, RO guards, traversal)"
+  ok "valid_uid & assert_safe_dst_path (CE/DE/data/OBB/media, 0->11, 10->11, 11->0, RO guards)"
 else
   bad "helper test failed: $OUT"
 fi
 
-echo "=== 3. Test XML rewrite logic (10 -> 11 and 0 -> 12) ==="
+echo "=== 3. Test XML rewrite, fix_links, and exclusions ==="
 mkdir -p "$TMP_DIR/xmltest/shared_prefs"
 cat > "$TMP_DIR/xmltest/shared_prefs/prefs.xml" <<'XEOF'
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
@@ -135,22 +139,40 @@ fi
 mkdir -p "$TMP_DIR/linktest"
 ln -s "/data/user/10/com.example.app/files/a" "$TMP_DIR/linktest/l1"
 ln -s "/storage/emulated/10/Downloads/b" "$TMP_DIR/linktest/l2"
+ln -s "/data/media/10/Android/obb/com.example.app/main.obb" "$TMP_DIR/linktest/l3"
+ln -s "/data/media/10/Android/media/com.example.app/WhatsApp" "$TMP_DIR/linktest/l4"
 ln -s "/etc/passwd" "$TMP_DIR/linktest/badlink"
 sh -c "
   PKG='com.example.app'; SRC=10; DST=12
   DST_CE='/data/user/12/com.example.app'
   DST_DE='/data/user_de/12/com.example.app'
   DST_EXT='/data/media/12/Android/data/com.example.app'
+  DST_OBB='/data/media/12/Android/obb/com.example.app'
+  DST_MEDIA='/data/media/12/Android/media/com.example.app'
   . '$TMP_DIR/helpers.sh'
   log() { :; }; assert_safe_dst_path() { :; }
   fix_links '$TMP_DIR/linktest'
 "
 if [ "$(readlink "$TMP_DIR/linktest/l1")" = "/data/user/12/com.example.app/files/a" ] \
   && [ "$(readlink "$TMP_DIR/linktest/l2")" = "/storage/emulated/12/Downloads/b" ] \
+  && [ "$(readlink "$TMP_DIR/linktest/l3")" = "/data/media/12/Android/obb/com.example.app/main.obb" ] \
+  && [ "$(readlink "$TMP_DIR/linktest/l4")" = "/data/media/12/Android/media/com.example.app/WhatsApp" ] \
   && [ ! -L "$TMP_DIR/linktest/badlink" ]; then
-  ok "fix_links repoints User 10 -> User 12 and removes escaping symlinks"
+  ok "fix_links repoints User 10 -> User 12 (CE/OBB/media) and removes escaping symlinks"
 else
   bad "fix_links failed"
+fi
+
+mkdir -p "$TMP_DIR/exttest/files" "$TMP_DIR/exttest/cache" "$TMP_DIR/exttest/code_cache" "$TMP_DIR/exttest/.ota" "$TMP_DIR/exttest/no_backup"
+ENTRIES=$(sh -c "
+  INC_VOLATILE=0
+  . '$TMP_DIR/helpers.sh'
+  with_entries '$TMP_DIR/exttest' printf '%s\n'
+" | sort | tr '\n' ' ')
+if [ "$ENTRIES" = "./files " ]; then
+  ok "with_entries excludes cache, code_cache, .ota, and no_backup when volatile=0"
+else
+  bad "with_entries unexpected output: '$ENTRIES'"
 fi
 
 echo "=== 4. Test WebUI inline JS syntax ==="
