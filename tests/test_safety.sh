@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links|ctx_of|own_tree|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -163,16 +163,27 @@ else
   bad "fix_links failed"
 fi
 
-mkdir -p "$TMP_DIR/exttest/files" "$TMP_DIR/exttest/cache" "$TMP_DIR/exttest/code_cache" "$TMP_DIR/exttest/.ota" "$TMP_DIR/exttest/no_backup"
+mkdir -p "$TMP_DIR/exttest/files" "$TMP_DIR/exttest/cache" "$TMP_DIR/exttest/code_cache" "$TMP_DIR/exttest/.ota" "$TMP_DIR/exttest/no_backup" "$TMP_DIR/exttest/app_webview"
 ENTRIES=$(sh -c "
-  INC_VOLATILE=0
+  INC_VOLATILE=0; INC_CACHE=0
   . '$TMP_DIR/helpers.sh'
   with_entries '$TMP_DIR/exttest' printf '%s\n'
 " | sort | tr '\n' ' ')
-if [ "$ENTRIES" = "./files " ]; then
-  ok "with_entries excludes cache, code_cache, .ota, and no_backup when volatile=0"
+if [ "$ENTRIES" = "./app_webview ./files ./no_backup " ]; then
+  ok "with_entries keeps app_webview/no_backup and excludes cache/code_cache/.ota when INC_CACHE=0"
 else
   bad "with_entries unexpected output: '$ENTRIES'"
+fi
+
+ENTRIES_CACHE=$(sh -c "
+  INC_VOLATILE=0; INC_CACHE=1
+  . '$TMP_DIR/helpers.sh'
+  with_entries '$TMP_DIR/exttest' printf '%s\n'
+" | sort | tr '\n' ' ')
+if [ "$ENTRIES_CACHE" = "./app_webview ./cache ./code_cache ./files ./no_backup " ]; then
+  ok "with_entries includes cache and code_cache when INC_CACHE=1"
+else
+  bad "with_entries INC_CACHE=1 unexpected output: '$ENTRIES_CACHE'"
 fi
 
 mkdir -p "$TMP_DIR/data/media/10/Android/media/com.example.app/WhatsApp" \
@@ -180,31 +191,47 @@ mkdir -p "$TMP_DIR/data/media/10/Android/media/com.example.app/WhatsApp" \
   "$TMP_DIR/data/media/10/Android/media/com.example.app/Backup_tmp" \
   "$TMP_DIR/data/media/10/Android/media/com.example.app/cache"
 MED_ENTRIES=$(sh -c "
-  INC_VOLATILE=0
+  INC_VOLATILE=0; INC_CACHE=0
   sed 's|/data/media/\*|$TMP_DIR/data/media/*|g' '$TMP_DIR/helpers.sh' > '$TMP_DIR/helpers_med.sh'
   . '$TMP_DIR/helpers_med.sh'
   with_entries '$TMP_DIR/data/media/10/Android/media/com.example.app' printf '%s\n'
 " | sort | tr '\n' ' ')
-if [ "$MED_ENTRIES" = "./WhatsApp " ]; then
-  ok "with_entries excludes .thumbnails, Backup_*, and cache on /data/media/*"
+if [ "$MED_ENTRIES" = "./Backup_tmp ./WhatsApp " ]; then
+  ok "with_entries keeps Backup_* and excludes .thumbnails/cache on /data/media/*"
 else
   bad "with_entries media unexpected output: '$MED_ENTRIES'"
 fi
 
-mkdir -p "$TMP_DIR/cpsrc/shared_prefs" "$TMP_DIR/cpdst"
+mkdir -p "$TMP_DIR/cpsrc/shared_prefs" "$TMP_DIR/cpsrc/app_webview/Default/GPUCache" "$TMP_DIR/cpsrc/app_webview/ShaderCache" "$TMP_DIR/cpsrc/app_webview/GrShaderCache" "$TMP_DIR/cpsrc/no_backup" "$TMP_DIR/cpdst"
 echo "token" > "$TMP_DIR/cpsrc/shared_prefs/com.google.android.gms.appid.xml"
 echo "keep" > "$TMP_DIR/cpsrc/shared_prefs/main.xml"
+echo "cookies" > "$TMP_DIR/cpsrc/app_webview/Default/Cookies"
+echo "nb" > "$TMP_DIR/cpsrc/no_backup/workdb"
+ln -s "host-123" "$TMP_DIR/cpsrc/app_webview/SingletonLock"
+echo "ck" > "$TMP_DIR/cpsrc/app_webview/SingletonCookie"
+echo "sk" > "$TMP_DIR/cpsrc/app_webview/SingletonSocket"
+echo "gpu" > "$TMP_DIR/cpsrc/app_webview/Default/GPUCache/data_0"
 if sh -c "
-  INC_VOLATILE=0
+  INC_VOLATILE=0; INC_CACHE=0
   . '$TMP_DIR/helpers.sh'
   log() { :; }; assert_safe_dst_path() { :; }
   copy_tree '$TMP_DIR/cpsrc' '$TMP_DIR/cpdst'
 " && [ -f "$TMP_DIR/cpsrc/shared_prefs/com.google.android.gms.appid.xml" ] \
+  && [ -L "$TMP_DIR/cpsrc/app_webview/SingletonLock" ] \
+  && [ -d "$TMP_DIR/cpsrc/app_webview/Default/GPUCache" ] \
   && [ ! -f "$TMP_DIR/cpdst/shared_prefs/com.google.android.gms.appid.xml" ] \
-  && [ -f "$TMP_DIR/cpdst/shared_prefs/main.xml" ]; then
-  ok "copy_tree keeps source read-only and drops gms.appid.xml on target copy when volatile=0"
+  && [ -f "$TMP_DIR/cpdst/shared_prefs/main.xml" ] \
+  && [ -f "$TMP_DIR/cpdst/no_backup/workdb" ] \
+  && [ -f "$TMP_DIR/cpdst/app_webview/Default/Cookies" ] \
+  && [ ! -L "$TMP_DIR/cpdst/app_webview/SingletonLock" ] \
+  && [ ! -e "$TMP_DIR/cpdst/app_webview/SingletonCookie" ] \
+  && [ ! -e "$TMP_DIR/cpdst/app_webview/SingletonSocket" ] \
+  && [ ! -e "$TMP_DIR/cpdst/app_webview/Default/GPUCache" ] \
+  && [ ! -e "$TMP_DIR/cpdst/app_webview/ShaderCache" ] \
+  && [ ! -e "$TMP_DIR/cpdst/app_webview/GrShaderCache" ]; then
+  ok "copy_tree keeps source read-only, preserves no_backup/app_webview cookies, and strips Chromium locks/GPU caches & gms.appid.xml on target"
 else
-  bad "copy_tree gms.appid.xml exclusion failed"
+  bad "copy_tree fidelity / stripping check failed"
 fi
 
 # tar_ok rejects traversal & absolute paths; restore_tree preserves 0664 under umask 077 & preserves lib symlink
@@ -275,21 +302,27 @@ assert m, "Could not find mode parser block in sync.sh"
 parser = m.group(1)
 
 def run_parse(args):
-    script = parser + '\nprintf "MODE=%s SRC=%s DST=%s PKG=%s BT=%s EXT=%s XML=%s PERM=%s VOL=%s STOP=%s OBB=%s MED=%s APK=%s TS=%s BASE=%s ARGS=%s\\n" "$MODE" "$SRC" "$DST" "$PKG" "$BACKUP_TARGET" "$INC_EXT" "$FIX_XML" "$COPY_PERMS" "$INC_VOLATILE" "$STOP_SRC" "$INC_OBB" "$INC_MEDIA" "$INC_APK" "$RESTORE_TS" "$BACKUP_BASE" "$*"'
+    script = parser + '\nprintf "MODE=%s SRC=%s DST=%s PKG=%s BT=%s EXT=%s XML=%s PERM=%s VOL=%s STOP=%s OBB=%s MED=%s CACHE=%s APK=%s TS=%s BASE=%s ARGS=%s\\n" "$MODE" "$SRC" "$DST" "$PKG" "$BACKUP_TARGET" "$INC_EXT" "$FIX_XML" "$COPY_PERMS" "$INC_VOLATILE" "$STOP_SRC" "$INC_OBB" "$INC_MEDIA" "$INC_CACHE" "$INC_APK" "$RESTORE_TS" "$BACKUP_BASE" "$*"'
     out = subprocess.check_output(["sh", "-c", script, "sync.sh"] + args, text=True).strip()
     return out
 
 assert run_parse(["sync", "0", "11", "com.a.b", "1", "0", "1", "1", "0", "1", "0", "1"]) == \
-    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1", "sync parse mismatch"
+    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 CACHE=0 APK=0 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1", "sync parse mismatch"
+assert run_parse(["sync", "0", "11", "com.a.b", "1", "0", "1", "1", "0", "1", "0", "1", "1"]) == \
+    "MODE=sync SRC=0 DST=11 PKG=com.a.b BT=1 EXT=0 XML=1 PERM=1 VOL=0 STOP=1 OBB=0 MED=1 CACHE=1 APK=0 TS= BASE= ARGS=0 11 com.a.b 1 0 1 1 0 1 0 1 1", "sync INC_CACHE parse mismatch"
 assert run_parse(["batch", "10", "11", "1", "1", "1", "0", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
-    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "batch parse mismatch"
+    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 CACHE=0 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "batch parse mismatch"
+assert run_parse(["batch", "10", "11", "1", "1", "1", "0", "0", "1", "0", "1", "1", "com.a.b", "com.c.d"]) == \
+    "MODE=batch SRC=10 DST=11 PKG= BT=1 EXT=1 XML=1 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 CACHE=1 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "batch INC_CACHE parse mismatch"
 assert run_parse(["backup", "11", "1", "0", "1", "0", "1", "com.a.b", "com.c.d"]) == \
-    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "backup parse mismatch"
+    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 CACHE=0 APK=0 TS= BASE= ARGS=com.a.b com.c.d", "backup parse mismatch"
 assert run_parse(["backup", "11", "1", "0", "1", "0", "1", "1", "com.a.b", "com.c.d"]) == \
-    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 APK=1 TS= BASE= ARGS=com.a.b com.c.d", "backup INC_APK parse mismatch"
+    "MODE=backup SRC=11 DST= PKG= BT=0 EXT=1 XML=0 PERM=0 VOL=0 STOP=1 OBB=0 MED=1 CACHE=0 APK=1 TS= BASE= ARGS=com.a.b com.c.d", "backup INC_APK parse mismatch"
 assert 'abx2xml -i' not in sync_sh, "abx2xml must never use -i (read-only)"
+assert "REAL_UID=$(stat -c '%u' \"$DST_CE\"" in sync_sh, "apply_data missing real installd UID probe"
+assert "REAL_CTX=$(ls -Zd \"$DST_CE\"" in sync_sh, "apply_data missing real installd SELinux context probe"
 assert run_parse(["restore", "com.a.b", "11", "20261229_120000", "com.a.b_u10_backup_20261229_120000.set"]) == \
-    "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 APK=0 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
+    "MODE=restore SRC= DST=11 PKG=com.a.b BT=0 EXT=1 XML=1 PERM=0 VOL=1 STOP=0 OBB=1 MED=1 CACHE=0 APK=0 TS=20261229_120000 BASE=com.a.b_u10_backup_20261229_120000.set ARGS=com.a.b 11 20261229_120000 com.a.b_u10_backup_20261229_120000.set", "restore parse mismatch"
 
 # inspect.sh must expose fast two-phase subcommands and retain legacy ones
 for sub in ("app_info)", "batch_info)", "app_meta)", "app_sizes)", "batch_meta)", "batch_sizes)"):
@@ -311,7 +344,7 @@ assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 print("CONTRACTS_OK")
 PYEOF
 then
-  ok "sync.sh CLI arg parsing (sync/batch/backup+INC_APK/restore) & WebUI contracts"
+  ok "sync.sh CLI arg parsing (sync/batch+INC_CACHE/backup+INC_APK/restore), installd probe & WebUI contracts"
 else
   bad "CLI arg parsing / WebUI contract test failed"
 fi
@@ -325,22 +358,95 @@ if sh -c "
   verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' || exit 1
   echo 'corrupted' > '$TMP_DIR/b_ce.tar'
   verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' && exit 2
-  # Test save_user_perms distinguishes APPOP_UID vs APPOP
+  # Test save_user_perms distinguishes APPOP_UID vs APPOP and matches perms without .permission.
   read_ssaid_for_user() { echo 'deadbeef01234567'; }
   appops() {
     printf 'Uid mode: COARSE_LOCATION: foreground\nMANAGE_EXTERNAL_STORAGE: allow; time=+1m\n'
   }
-  DUMP=\$(printf '  User 11:\n    runtime permissions:\n      android.permission.CAMERA: granted=true\n      android.permission.READ_CONTACTS: granted=false\n')
+  DUMP=\$(printf '  User 11:\n    runtime permissions:\n      android.permission.CAMERA: granted=true\n      android.permission.READ_CONTACTS: granted=false\n      com.custom.STATUS_ACCESS: granted=true, flags=[ USER_SET ]\n      org.example.CUSTOM_DENY: granted=false\n')
   save_user_perms 11 \"\$DUMP\" '$TMP_DIR/u11.perms'
   grep -qx 'PERM|android.permission.CAMERA' '$TMP_DIR/u11.perms' || exit 3
   grep -qx 'PERM_DENY|android.permission.READ_CONTACTS' '$TMP_DIR/u11.perms' || exit 4
+  grep -qx 'PERM|com.custom.STATUS_ACCESS' '$TMP_DIR/u11.perms' || exit 8
+  grep -qx 'PERM_DENY|org.example.CUSTOM_DENY' '$TMP_DIR/u11.perms' || exit 9
   grep -qx 'APPOP_UID|COARSE_LOCATION|foreground' '$TMP_DIR/u11.perms' || exit 5
   grep -qx 'APPOP|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11.perms' || exit 6
   grep -qx 'SSAID|deadbeef01234567' '$TMP_DIR/u11.perms' || exit 7
 "; then
-  ok "verify_part_sha256 catches corruption; save_user_perms captures perms, APPOP_UID, APPOP, and SSAID"
+  ok "verify_part_sha256 catches corruption; save_user_perms captures all runtime perms (incl. custom), APPOP_UID, APPOP, and SSAID"
 else
   bad "SHA-256 / save_user_perms check failed"
+fi
+
+echo "=== 7. Test ctx_of, own_tree cache enforcement, and apply_media_attrs ==="
+mkdir -p "$TMP_DIR/own/cache" "$TMP_DIR/own/code_cache" "$TMP_DIR/own/files"
+echo "cached" > "$TMP_DIR/own/cache/item"
+echo "code" > "$TMP_DIR/own/code_cache/item"
+mkdir -p "$TMP_DIR/med/Android/data/com.other.app" "$TMP_DIR/med/Android/data/com.example.app/files"
+mkdir -p "$TMP_DIR/med_empty/Android/data/com.example.app/files"
+if sh -c "
+  . '$TMP_DIR/helpers.sh'
+  log() { :; }; run_logged() { echo \"RUN_LOGGED:\$*\" >> '$TMP_DIR/media.calls'; }
+  assert_safe_dst_path() { :; }
+  CALC_CTX='u:object_r:app_data_file:s0:c1,c2,c512,c768'
+  SE_MODE='Enforcing'
+  API_LEVEL=34
+  TARGET_SDK=34
+  TARGET_UID_NUM=1110123
+  # Test ctx_of with MCS, without MCS, and unlabeled fallback
+  ls() {
+    case \"\$*\" in
+      *case_s0*) echo 'u:object_r:app_data_file:s0 /x' ;;
+      *case_mcs*) echo 'u:object_r:privapp_data_file:s0:c5,c256,c522,c768 /x' ;;
+      *case_unlabeled*) echo 'u:object_r:unlabeled:s0 /x' ;;
+      *com.other.app*) echo 'u:object_r:media_rw_data_file:s0:c522,c768 /sib' ;;
+      *med/Android/data*) echo 'u:object_r:storage_file:s0 /p' ;;
+      *med_empty/Android/data*) echo 'u:object_r:storage_file:s0 /p' ;;
+      *) echo 'u:object_r:app_data_file:s0 /d' ;;
+    esac
+  }
+  [ \"\$(ctx_of case_s0)\" = 'u:object_r:app_data_file:s0' ] || exit 1
+  [ \"\$(ctx_of case_mcs)\" = 'u:object_r:privapp_data_file:s0:c5,c256,c522,c768' ] || exit 2
+  [ \"\$(ctx_of case_unlabeled)\" = \"\$CALC_CTX\" ] || exit 3
+
+  # Test own_tree always enforces cache GID (+10000), mode 2771, and SELinux on pre-existing cache/code_cache
+  : > '$TMP_DIR/own.calls'
+  chown() { echo \"chown \$*\" >> '$TMP_DIR/own.calls'; }
+  chmod() { echo \"chmod \$*\" >> '$TMP_DIR/own.calls'; }
+  chcon() { echo \"chcon \$*\" >> '$TMP_DIR/own.calls'; }
+  own_tree '$TMP_DIR/own'
+  grep -qxF 'chown -hRP 1110123:1120123 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 4
+  grep -qxF 'chmod 2771 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 5
+  grep -qxF 'chcon -hR u:object_r:app_data_file:s0 $TMP_DIR/own/cache' '$TMP_DIR/own.calls' || exit 6
+  grep -qxF 'chown -hRP 1110123:1120123 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 7
+  grep -qxF 'chmod 2771 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 8
+  grep -qxF 'chcon -hR u:object_r:app_data_file:s0 $TMP_DIR/own/code_cache' '$TMP_DIR/own.calls' || exit 9
+
+  # Test apply_media_attrs probes sibling GID/context (skips parent storage_file) and uses chcon -hR
+  stat() {
+    case \"\$*\" in
+      *com.other.app*) echo '1078' ;;
+      *) echo '0' ;;
+    esac
+  }
+  : > '$TMP_DIR/media.calls'
+  chown() { echo \"chown \$*\" >> '$TMP_DIR/media.calls'; }
+  chmod() { :; }
+  chcon() { echo \"chcon \$*\" >> '$TMP_DIR/media.calls'; return 0; }
+  apply_media_attrs '$TMP_DIR/med/Android/data/com.example.app' '$TMP_DIR/med/Android/data' 'ext_data_rw' 'Android/data'
+  grep -qxF 'chown -hRP 1110123:1078 $TMP_DIR/med/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 10
+  grep -qxF 'chcon -hR u:object_r:media_rw_data_file:s0:c522,c768 $TMP_DIR/med/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 11
+  grep -q 'restorecon' '$TMP_DIR/media.calls' && exit 12
+
+  # Test apply_media_attrs falls back to restorecon only when no valid context can be read
+  : > '$TMP_DIR/media.calls'
+  apply_media_attrs '$TMP_DIR/med_empty/Android/data/com.example.app' '$TMP_DIR/med_empty/Android/data' 'ext_data_rw' 'Android/data'
+  grep -qxF 'chown -hRP 1110123:ext_data_rw $TMP_DIR/med_empty/Android/data/com.example.app' '$TMP_DIR/media.calls' || exit 13
+  grep -q 'restorecon' '$TMP_DIR/media.calls' || exit 14
+"; then
+  ok "ctx_of, own_tree (pre-existing cache/code_cache +10000/2771/chcon), and apply_media_attrs (sibling probe + restorecon fallback)"
+else
+  bad "ctx_of / own_tree / apply_media_attrs check failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="

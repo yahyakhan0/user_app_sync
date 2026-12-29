@@ -12,6 +12,7 @@ DST=""
 INC_OBB=1
 INC_MEDIA=1
 INC_APK=0
+INC_CACHE=0
 
 case "${1:-}" in
   restore)
@@ -21,7 +22,7 @@ case "${1:-}" in
     DST="${2:-}"
     RESTORE_TS="${3:-}"
     BACKUP_BASE="${4:-}"
-    BACKUP_TARGET=0; INC_EXT=1; INC_OBB=1; INC_MEDIA=1; FIX_XML=1; COPY_PERMS=0; INC_VOLATILE=1; STOP_SRC=0
+    BACKUP_TARGET=0; INC_EXT=1; INC_OBB=1; INC_MEDIA=1; INC_CACHE=0; FIX_XML=1; COPY_PERMS=0; INC_VOLATILE=1; STOP_SRC=0
     ;;
   backup)
     MODE=backup
@@ -32,7 +33,7 @@ case "${1:-}" in
     INC_MEDIA="${4:-1}"
     INC_VOLATILE="${5:-0}"
     STOP_SRC="${6:-0}"
-    BACKUP_TARGET=0; FIX_XML=0; COPY_PERMS=0
+    BACKUP_TARGET=0; INC_CACHE=0; FIX_XML=0; COPY_PERMS=0
     case "${7:-}" in
       0|1) INC_APK="$7"; shift 7 2>/dev/null || shift $# ;;
       *) INC_APK=0; shift 6 2>/dev/null || shift $# ;;
@@ -52,6 +53,10 @@ case "${1:-}" in
     INC_OBB="${9:-1}"
     INC_MEDIA="${10:-1}"
     shift 10 2>/dev/null || shift $#
+    case "${1:-}" in
+      0|1) INC_CACHE="$1"; shift ;;
+      *) INC_CACHE=0 ;;
+    esac
     ;;
   sync)
     MODE=sync
@@ -67,6 +72,7 @@ case "${1:-}" in
     STOP_SRC="${9:-0}"
     INC_OBB="${10:-1}"
     INC_MEDIA="${11:-1}"
+    INC_CACHE="${12:-0}"
     ;;
   *)
     echo "ERROR: Invalid mode '${1:-}'. Use: sync|batch|backup|restore." >&2
@@ -286,8 +292,9 @@ check_free_space() {
 }
 
 # Run "$2..." inside app dir $1 with the top-level entries worth keeping appended.
-# Exclusions inspired by Android-DataBackup (.ota, cache, code_cache, internal lib, Backup_*)
-# and NeoBackup (.thumbnails on external media, com.google.android.gms.appid.xml when volatile=0).
+# Exclusions: .ota, internal lib (managed by PackageManager), .thumbnails on external media,
+# and cache/code_cache unless INC_CACHE=1. Backup_*, no_backup, and app_webview are always kept
+# for complete app data fidelity (Chromium locks/GPU caches are stripped on target copy only).
 # Returns 3 when there is nothing to keep.
 with_entries() {
   (
@@ -298,10 +305,10 @@ with_entries() {
     for e in * .[!.]* ..?*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$e" in
-        cache|code_cache|.ota) continue ;;
-        Backup_*|.thumbnails) case "$SRC_DIR" in /data/media/*) continue ;; esac ;;
+        cache|code_cache) [ "${INC_CACHE:-0}" = "1" ] || continue ;;
+        .ota) continue ;;
+        .thumbnails) case "$SRC_DIR" in /data/media/*) continue ;; esac ;;
         lib) case "$SRC_DIR" in /data/media/*) ;; *) continue ;; esac ;;
-        app_webview|no_backup) [ "$INC_VOLATILE" = "1" ] || continue ;;
       esac
       set -- "$@" "./$e"
     done
@@ -338,14 +345,21 @@ copy_tree() {
   case $? in
     0)
       find "$2" \( -type s -o -type p \) -delete >/dev/null 2>&1
-      # Never touch $1 (source). On target copy only, drop FCM/InstanceID appid token so
-      # cloned users regenerate independent push tokens (NeoBackup pattern).
-      if [ "${INC_VOLATILE:-0}" != "1" ]; then
-        case "$2" in
-          /data/media/*) ;;
-          *) rm -f "$2/shared_prefs/com.google.android.gms.appid.xml" 2>/dev/null || true ;;
-        esac
-      fi
+      # Never touch $1 (source). On target copy only, strip Chromium lock/socket files,
+      # WebView GPU/shader caches, and (when volatile=0) FCM appid token so cloned users
+      # avoid stale locks and regenerate independent push tokens (NeoBackup/DataBackup pattern).
+      case "$2" in
+        /data/media/*) ;;
+        *)
+          if [ -d "$2/app_webview" ] && [ ! -L "$2/app_webview" ]; then
+            find "$2/app_webview" \( -name 'SingletonLock' -o -name 'SingletonCookie' -o -name 'SingletonSocket' \) -prune -exec rm -rf {} + 2>/dev/null || true
+            find "$2/app_webview" -type d \( -name 'GPUCache' -o -name 'ShaderCache' -o -name 'GrShaderCache' -o -name 'GraphiteDawnCache' -o -name 'DawnCache' -o -name 'DawnGraphiteCache' -o -name 'DawnWebGPUCache' \) -prune -exec rm -rf {} + 2>/dev/null || true
+          fi
+          if [ "${INC_VOLATILE:-0}" != "1" ]; then
+            rm -f "$2/shared_prefs/com.google.android.gms.appid.xml" 2>/dev/null || true
+          fi
+          ;;
+      esac
       return 0
       ;;
     3) return 0 ;;
@@ -479,7 +493,7 @@ fix_links() {
 }
 
 ctx_of() {
-  C=$(ls -Zd "$1" 2>/dev/null | tr ' ' '\n' | grep '^u:object_r:' | grep ':s0:c' | head -n 1)
+  C=$(ls -Zd "$1" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
   echo "${C:-$CALC_CTX}"
 }
 
@@ -499,21 +513,25 @@ own_tree() {
     chown -hRP "$TARGET_UID_NUM:$TARGET_UID_NUM" "$e"
     [ "$SE_MODE" != "Disabled" ] && chcon -hR "$CTX" "$e"
   done
-  # Ensure cache/code_cache exist with AOSP installd cache GID and mode (DataBackup pattern).
+  # Ensure cache/code_cache exist and ALWAYS enforce AOSP installd cache GID, mode,
+  # and SELinux context even if those directories already exist (DataBackup pattern).
   CACHE_GID="$TARGET_UID_NUM"
   CACHE_MODE=771
+  LOCAL_APP_ID=$((TARGET_UID_NUM % 100000))
   if [ "${API_LEVEL:-34}" -ge 26 ] 2>/dev/null; then
     CACHE_MODE=2771
-    if [ "${APP_ID:-0}" -ge 10000 ] 2>/dev/null && [ "${APP_ID:-0}" -le 19999 ] 2>/dev/null; then
+    if [ "$LOCAL_APP_ID" -ge 10000 ] 2>/dev/null && [ "$LOCAL_APP_ID" -le 19999 ] 2>/dev/null; then
       CACHE_GID=$((TARGET_UID_NUM + 10000))
     fi
   fi
   for c in cache code_cache; do
     if [ ! -e "$1/$c" ] && [ ! -L "$1/$c" ]; then
       mkdir -p "$1/$c" 2>/dev/null || continue
-      chown -h "$TARGET_UID_NUM:$CACHE_GID" "$1/$c" 2>/dev/null || true
+    fi
+    if [ -d "$1/$c" ] && [ ! -L "$1/$c" ]; then
+      chown -hRP "$TARGET_UID_NUM:$CACHE_GID" "$1/$c" 2>/dev/null || true
       chmod "$CACHE_MODE" "$1/$c" 2>/dev/null || true
-      [ "$SE_MODE" != "Disabled" ] && chcon -h "$CTX" "$1/$c" 2>/dev/null || true
+      [ "$SE_MODE" != "Disabled" ] && chcon -hR "$CTX" "$1/$c" 2>/dev/null || true
     fi
   done
 }
@@ -545,7 +563,7 @@ save_user_perms() {
     in_u && /^[[:space:]]*User [0-9]+:/ { exit }
     in_u && /runtime permissions:/ { in_p=1; next }
     in_u && in_p && /^[[:space:]]*(install permissions|gids|sharedUser|overlay|Queries|declared permissions|requested permissions):/ { in_p=0; next }
-    in_u && in_p && /^[[:space:]]*[A-Za-z0-9_.]+\.permission\.[A-Za-z0-9_]+:/ {
+    in_u && in_p && /^[[:space:]]*[A-Za-z0-9_.-]+:/ && /granted=(true|false)/ {
       gsub(/^[[:space:]]+/, ""); split($1, a, ":");
       if ($0 ~ /granted=true/) print "PERM|" a[1];
       else if ($0 ~ /granted=false/) print "PERM_DENY|" a[1];
@@ -622,14 +640,62 @@ apply_media_attrs() {
   LABEL="$4"
   [ -d "$DIR" ] || return 0
   assert_safe_dst_path "$DIR"
-  G=$(stat -c '%g' "$PARENT" 2>/dev/null)
-  [ -n "$G" ] && [ "$G" != "0" ] || G="$DEF_GID"
-  log "Detected $LABEL GID=$G"
+  G=""
+  M_CTX=""
+  P_CTX=""
+  if [ -d "$PARENT" ] && [ ! -L "$PARENT" ]; then
+    P_CTX=$(ls -Zd "$PARENT" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
+    PROBED=0
+    for sib in "$PARENT"/*; do
+      [ -d "$sib" ] && [ ! -L "$sib" ] && [ "$sib" != "$DIR" ] || continue
+      case "${sib##*/}" in *.keep) continue ;; esac
+      if [ -z "$G" ]; then
+        SG=$(stat -c '%g' "$sib" 2>/dev/null | tr -d ' \r\n')
+        case "$SG" in
+          ''|0|*[!0-9]*) ;;
+          *) G="$SG" ;;
+        esac
+      fi
+      if [ -z "$M_CTX" ]; then
+        SC=$(ls -Zd "$sib" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -vE ':(unlabeled|storage_file|fuse|sdcardfs):' | head -n 1)
+        if [ -n "$SC" ]; then
+          # Avoid copying another app's 4-category per-app MCS context if parent has a valid shared/user context.
+          case "$SC" in
+            *:s0:c*,c*,c*,c*)
+              [ -n "$P_CTX" ] && M_CTX="$P_CTX" || M_CTX=$(printf '%s' "$SC" | sed 's/:s0:.*/:s0/')
+              ;;
+            *) M_CTX="$SC" ;;
+          esac
+        fi
+      fi
+      PROBED=$((PROBED + 1))
+      [ -n "$G" ] && [ -n "$M_CTX" ] && break
+      [ "$PROBED" -ge 10 ] && break
+    done
+  fi
+  if [ -z "$G" ]; then
+    PG=$(stat -c '%g' "$PARENT" 2>/dev/null | tr -d ' \r\n')
+    case "$PG" in
+      ''|0|*[!0-9]*) G="$DEF_GID" ;;
+      *) G="$PG" ;;
+    esac
+  fi
+  [ -n "$M_CTX" ] || M_CTX="$P_CTX"
+  log "Detected $LABEL GID=$G${M_CTX:+ CTX=$M_CTX}"
   chown -hRP "$TARGET_UID_NUM:$G" "$DIR"
   find "$DIR" -type d -exec chmod 2770 {} +
   find "$DIR" -type f -exec chmod 660 {} +
   if [ "$SE_MODE" != "Disabled" ]; then
-    run_logged "restorecon $LABEL" restorecon -RF "$DIR" || true
+    if [ -n "$M_CTX" ]; then
+      if chcon -hR "$M_CTX" "$DIR" 2>/dev/null; then
+        log "Applied $LABEL SELinux context via chcon -hR: $M_CTX"
+      else
+        run_logged "restorecon $LABEL (chcon fallback)" restorecon -RF "$DIR" || true
+      fi
+    else
+      log "No valid $LABEL SELinux context found on siblings/parent; falling back to restorecon."
+      run_logged "restorecon $LABEL" restorecon -RF "$DIR" || true
+    fi
   fi
 }
 
@@ -706,6 +772,27 @@ apply_data() {
   CLEAR_RC=$?
   restore_kept
   [ "$CLEAR_RC" -eq 0 ] || fail "pm clear failed."
+  if [ -d "$DST_CE" ] && [ ! -L "$DST_CE" ]; then
+    REAL_UID=$(stat -c '%u' "$DST_CE" 2>/dev/null | tr -d ' \r\n')
+    case "$REAL_UID" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "$REAL_UID" -ge 10000 ] 2>/dev/null; then
+          if [ "$REAL_UID" != "$TARGET_UID_NUM" ]; then
+            log "Updated Target UID from installd ($DST_CE): $TARGET_UID_NUM -> $REAL_UID"
+          fi
+          TARGET_UID_NUM="$REAL_UID"
+        fi
+        ;;
+    esac
+    REAL_CTX=$(ls -Zd "$DST_CE" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
+    if [ -n "$REAL_CTX" ]; then
+      if [ "$REAL_CTX" != "$CALC_CTX" ]; then
+        log "Updated Target SELinux context from installd ($DST_CE): $CALC_CTX -> $REAL_CTX"
+      fi
+      CALC_CTX="$REAL_CTX"
+    fi
+  fi
   wipe_dir "$DST_CE"
   wipe_dir "$DST_DE"
   [ "$INC_EXT" != "1" ] || wipe_dir "$DST_EXT"
@@ -1257,7 +1344,7 @@ run_one_pkg() {
 
 log "=== DEBUG ${MODE} LOG: $(date '+%Y-%m-%d %H:%M:%S') ==="
 log "Log file: $RUN_LOG"
-log "Args: MODE=$MODE PKG=${PKG:-$MODE($#)} SRC=$SRC DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT INC_OBB=$INC_OBB INC_MEDIA=$INC_MEDIA FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS $BACKUP_BASE"
+log "Args: MODE=$MODE PKG=${PKG:-$MODE($#)} SRC=$SRC DST=$DST BACKUP_TARGET=$BACKUP_TARGET INC_EXT=$INC_EXT INC_OBB=$INC_OBB INC_MEDIA=$INC_MEDIA INC_CACHE=$INC_CACHE FIX_XML=$FIX_XML COPY_PERMS=$COPY_PERMS INC_VOLATILE=$INC_VOLATILE STOP_SRC=$STOP_SRC $RESTORE_TS $BACKUP_BASE"
 log_file_only "--- ENV SNAPSHOT ---"
 log_file_only "id: $(id 2>&1)"
 log_file_only "uname: $(uname -a 2>&1)"
