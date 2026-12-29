@@ -477,9 +477,12 @@ fix_links() {
       "/data/media/$SRC/Android/data/$PKG"|"/data/media/$SRC/Android/data/$PKG/"*) NEW="$DST_EXT${ABS#/data/media/$SRC/Android/data/$PKG}" ;;
       "/data/media/$SRC/Android/obb/$PKG"|"/data/media/$SRC/Android/obb/$PKG/"*) NEW="$DST_OBB${ABS#/data/media/$SRC/Android/obb/$PKG}" ;;
       "/data/media/$SRC/Android/media/$PKG"|"/data/media/$SRC/Android/media/$PKG/"*) NEW="$DST_MEDIA${ABS#/data/media/$SRC/Android/media/$PKG}" ;;
+      "/data/media/$SRC") NEW="/data/media/$DST" ;;
+      "/data/media/$SRC/"*) NEW="/data/media/$DST/${ABS#/data/media/$SRC/}" ;;
+      "/storage/emulated/$SRC") NEW="/storage/emulated/$DST" ;;
       "/storage/emulated/$SRC/"*) NEW="/storage/emulated/$DST/${ABS#/storage/emulated/$SRC/}" ;;
       "$DST_CE"|"$DST_CE/"*|"$DST_DE"|"$DST_DE/"*|"$DST_EXT"|"$DST_EXT/"*|"$DST_OBB"|"$DST_OBB/"*|"$DST_MEDIA"|"$DST_MEDIA/"*) continue ;;
-      "/storage/emulated/$DST/"*|/storage/self/*|/sdcard|/sdcard/*) continue ;;
+      "/data/media/$DST"|"/data/media/$DST/"*|"/storage/emulated/$DST"|"/storage/emulated/$DST/"*|/storage/self/*|/sdcard|/sdcard/*) continue ;;
       /data/app/*|/system/*|/system_ext/*|/product/*|/vendor/*|/apex/*|/odm/*|/oem/*) continue ;;
     esac
     rm -f "$link"
@@ -841,32 +844,241 @@ apply_data() {
   finish_tree_attrs "$HAS_EXT" "$HAS_OBB" "$HAS_MEDIA"
 }
 
-rewrite_xml() {
-  [ -d "$1/shared_prefs" ] && [ ! -L "$1/shared_prefs" ] && [ ! -L "$1" ] || return 0
-  CTX=$(ctx_of "$1")
-  ESC_PKG=$(printf '%s' "$PKG" | sed 's/\./\\./g')
-  for xml in "$1/shared_prefs/"*.xml; do
-    [ -f "$xml" ] && [ ! -L "$xml" ] || continue
-    assert_safe_dst_path "$xml"
-    head -n 5 "$xml" 2>/dev/null | grep -qE '<\?xml|<map' || continue
-    if [ "$SRC" = "0" ]; then
-      MATCH_RE="/data/user/${SRC}/|/data/user_de/${SRC}/|/data/data/${ESC_PKG}([/<\"&[:space:]]|$)|/storage/emulated/${SRC}([/<\"&[:space:]]|$)"
-      SED_EXPR="s|/data/user/${SRC}/|/data/user/${DST}/|g; s|/data/user_de/${SRC}/|/data/user_de/${DST}/|g; s|/data/data/${ESC_PKG}/|/data/user/${DST}/${PKG}/|g; s|/data/data/${ESC_PKG}\([<\"&[:space:]]\)|/data/user/${DST}/${PKG}\1|g; s|/data/data/${ESC_PKG}$|/data/user/${DST}/${PKG}|g; s|/storage/emulated/${SRC}/|/storage/emulated/${DST}/|g; s|/storage/emulated/${SRC}\([<\"&[:space:]]\)|/storage/emulated/${DST}\1|g; s|/storage/emulated/${SRC}$|/storage/emulated/${DST}|g"
-    else
-      MATCH_RE="/data/user/${SRC}/|/data/user_de/${SRC}/|/storage/emulated/${SRC}([/<\"&[:space:]]|$)"
-      SED_EXPR="s|/data/user/${SRC}/|/data/user/${DST}/|g; s|/data/user_de/${SRC}/|/data/user_de/${DST}/|g; s|/storage/emulated/${SRC}/|/storage/emulated/${DST}/|g; s|/storage/emulated/${SRC}\([<\"&[:space:]]\)|/storage/emulated/${DST}\1|g; s|/storage/emulated/${SRC}$|/storage/emulated/${DST}|g"
+is_binary_file() {
+  _bf="$1"
+  _bsz=$(stat -c '%s' "$_bf" 2>/dev/null || wc -c < "$_bf" 2>/dev/null | tr -d ' ')
+  case "$_bsz" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_bsz" -gt 10485760 ] && return 0
+  [ "$_bsz" -eq 0 ] && return 1
+  _bclean=$(tr -d '\000' < "$_bf" 2>/dev/null | wc -c | tr -d ' ')
+  [ "$_bclean" != "$_bsz" ]
+}
+
+# Safely update TEXT columns containing $SRC paths inside a target-copy SQLite DB.
+# Never modifies $SRC (assert_safe_dst_path enforced) and never runs raw sed on DB files.
+rewrite_sqlite_db() {
+  _db="$1"
+  _fallback_ctx="$2"
+  _db_grep_re="$3"
+  [ -f "$_db" ] && [ ! -L "$_db" ] || return 0
+  assert_safe_dst_path "$_db"
+
+  if [ -f "${_db}-wal" ]; then
+    grep -qE "$_db_grep_re" "$_db" "${_db}-wal" 2>/dev/null || return 0
+  else
+    grep -qE "$_db_grep_re" "$_db" 2>/dev/null || return 0
+  fi
+
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    log "WARNING: sqlite3 not available; DB contains User $SRC path strings (raw sed skipped): $_db"
+    return 0
+  fi
+
+  # Verify SQLite3 header before running sqlite3.
+  _hdr=$(head -c 15 "$_db" 2>/dev/null)
+  [ "$_hdr" = "SQLite format 3" ] || return 0
+
+  _o_uid=$(stat -c '%u' "$_db" 2>/dev/null)
+  _o_gid=$(stat -c '%g' "$_db" 2>/dev/null)
+  _o_mode=$(stat -c '%a' "$_db" 2>/dev/null)
+  _o_ctx=$(ls -Zd "$_db" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
+
+  # Checkpoint any unmerged WAL on the target copy first.
+  sqlite3 "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+
+  _tables=$(sqlite3 "$_db" "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>/dev/null) || {
+    log "WARNING: sqlite3 could not read schema (raw sed skipped): $_db"
+    return 0
+  }
+
+  _sql_file="${WORK:-/tmp}/.sql_rw.$$"
+  {
+    printf 'PRAGMA busy_timeout=3000;\n'
+    printf 'BEGIN;\n'
+    printf '%s\n' "$_tables" | while IFS= read -r _tbl; do
+      [ -n "$_tbl" ] || continue
+      _qtbl=$(printf '%s' "$_tbl" | sed 's/"/""/g')
+      _cols=$(sqlite3 "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
+        {
+          t = toupper($3)
+          if (t == "" || t ~ /(TEXT|CHAR|CLOB)/) print $2
+        }
+      ')
+      [ -n "$_cols" ] || continue
+      printf '%s\n' "$_cols" | while IFS= read -r _col; do
+        [ -n "$_col" ] || continue
+        _qcol=$(printf '%s' "$_col" | sed 's/"/""/g')
+        _expr="\"$_qcol\""
+        _cond=""
+        _pairs="/mnt/user/$SRC/emulated/$SRC|/mnt/user/$DST/emulated/$DST
+/mnt/pass_through/$SRC/emulated/$SRC|/mnt/pass_through/$DST/emulated/$DST
+/data/user/$SRC/$PKG|/data/user/$DST/$PKG
+/data/user_de/$SRC/$PKG|/data/user_de/$DST/$PKG
+/data/media/$SRC|/data/media/$DST
+/storage/emulated/$SRC|/storage/emulated/$DST"
+        if [ "$SRC" = "0" ]; then
+          _pairs="$_pairs
+/data/data/$PKG|/data/user/$DST/$PKG"
+        fi
+        while IFS='|' read -r _sp _sr; do
+          [ -n "$_sp" ] || continue
+          _jsp=$(printf '%s' "$_sp" | sed 's|/|\\/|g')
+          _jsr=$(printf '%s' "$_sr" | sed 's|/|\\/|g')
+          # Trailing slash (unescaped & JSON-escaped)
+          _expr="replace($_expr, '${_sp}/', '${_sr}/')"
+          _expr="replace($_expr, '${_jsp}\\/', '${_jsr}\\/')"
+          _cond="${_cond:+$_cond OR }instr(\"$_qcol\", '${_sp}') > 0 OR instr(\"$_qcol\", '${_jsp}') > 0"
+          # Boundary-delimited (no trailing slash) variants
+          for _d in '"' '<' '&' ',' ';' ')' ']' '}' '?' '#'; do
+            _expr="replace($_expr, '${_sp}${_d}', '${_sr}${_d}')"
+            _expr="replace($_expr, '${_jsp}${_d}', '${_jsr}${_d}')"
+          done
+          _expr="replace($_expr, '${_sp} ', '${_sr} ')"
+          _expr="replace($_expr, '${_jsp} ', '${_jsr} ')"
+          _expr="replace($_expr, '${_sp}''', '${_sr}''')"
+          _expr="replace($_expr, '${_jsp}''', '${_jsr}''')"
+          _expr="replace($_expr, '${_jsp}\\\"', '${_jsr}\\\"')"
+          # Exact whole-column match (including file:// URIs)
+          _expr="CASE WHEN $_expr = '${_sp}' THEN '${_sr}' WHEN $_expr = '${_jsp}' THEN '${_jsr}' WHEN $_expr = 'file://${_sp}' THEN 'file://${_sr}' ELSE $_expr END"
+        done <<SQLEOF
+$_pairs
+SQLEOF
+        printf 'UPDATE "%s" SET "%s" = %s WHERE typeof("%s") = '\''text'\'' AND (%s);\n' "$_qtbl" "$_qcol" "$_expr" "$_qcol" "$_cond"
+      done
+    done
+    printf 'SELECT total_changes();\n'
+    printf 'COMMIT;\n'
+  } > "$_sql_file"
+
+  _changed=$(sqlite3 "$_db" < "$_sql_file" 2>/dev/null | tail -n 1 | tr -d ' \r\n')
+  rm -f "$_sql_file"
+
+  sqlite3 "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+
+  # Restore ownership, mode, and SELinux context on DB and any WAL/SHM sidecars.
+  for _df in "$_db" "${_db}-wal" "${_db}-shm"; do
+    [ -e "$_df" ] && [ ! -L "$_df" ] || continue
+    [ -n "$_o_uid" ] && [ -n "$_o_gid" ] && chown -h "$_o_uid:$_o_gid" "$_df" 2>/dev/null || chown -h "$TARGET_UID_NUM:$TARGET_UID_NUM" "$_df" 2>/dev/null || true
+    [ -n "$_o_mode" ] && chmod "$_o_mode" "$_df" 2>/dev/null || true
+    if [ "$SE_MODE" != "Disabled" ]; then
+      if [ -n "$_o_ctx" ]; then
+        chcon -h "$_o_ctx" "$_df" 2>/dev/null || true
+      elif [ -n "$_fallback_ctx" ]; then
+        chcon -h "$_fallback_ctx" "$_df" 2>/dev/null || true
+      fi
     fi
-    MATCHES=$(grep -nE "$MATCH_RE" "$xml" 2>/dev/null)
-    [ -n "$MATCHES" ] || continue
-    log_file_only "--- XML REWRITE MATCHES IN ${xml##*/} ---"
-    log_file_only "$MATCHES"
-    sed -i "$SED_EXPR" "$xml"
-    chown -h "$TARGET_UID_NUM:$TARGET_UID_NUM" "$xml"
-    chmod 660 "$xml"
-    [ "$SE_MODE" != "Disabled" ] && chcon -h "$CTX" "$xml"
-    PATCHED=$((PATCHED + 1))
-    log "Rewrote User $SRC paths -> User $DST in Target ${xml##*/}"
   done
+
+  case "$_changed" in
+    ''|0|*[!0-9]*) ;;
+    *)
+      DB_PATCHED=$((DB_PATCHED + 1))
+      log "Updated $_changed row(s) in SQLite DB ${_db##*/}"
+      ;;
+  esac
+}
+
+rewrite_paths() {
+  _root="$1"
+  [ -d "$_root" ] && [ ! -L "$_root" ] || return 0
+  assert_safe_dst_path "$_root"
+  CTX=$(ctx_of "$_root")
+  ESC_PKG=$(printf '%s' "$PKG" | sed 's/\./\\./g')
+
+  # Boundary character class for POSIX BRE (sed) and ERE (grep -E): ']' must come first.
+  B='[]"'\''<>&,;)?#}[:space:]]'
+  SLASH_OPT="(/|\\\\/|${B}|\$)"
+
+  # Build fast ERE pre-filter for text files (with boundaries) and SQLite DBs (raw substring).
+  _base_re="/mnt/user/${SRC}/emulated/${SRC}|\\\\/mnt\\\\/user\\\\/${SRC}\\\\/emulated\\\\/${SRC}|/mnt/pass_through/${SRC}/emulated/${SRC}|\\\\/mnt\\\\/pass_through\\\\/${SRC}\\\\/emulated\\\\/${SRC}|/data/user/${SRC}/${ESC_PKG}|\\\\/data\\\\/user\\\\/${SRC}\\\\/${ESC_PKG}|/data/user_de/${SRC}/${ESC_PKG}|\\\\/data\\\\/user_de\\\\/${SRC}\\\\/${ESC_PKG}|/data/media/${SRC}|\\\\/data\\\\/media\\\\/${SRC}|/storage/emulated/${SRC}|\\\\/storage\\\\/emulated\\\\/${SRC}"
+  if [ "$SRC" = "0" ]; then
+    _base_re="${_base_re}|/data/data/${ESC_PKG}|\\\\/data\\\\/data\\\\/${ESC_PKG}"
+  fi
+  GREP_RE="(${_base_re})${SLASH_OPT}"
+  DB_GREP_RE="(${_base_re})"
+
+  # Build sed script once covering unescaped and JSON-escaped (\/) variants.
+  # file:// and file:\/\/\/ URIs are handled naturally because they contain the matched paths.
+  SED_EXPR=""
+  _add_rule() {
+    _p_re="$1"
+    _r_lit="$2"
+    _jp_re=$(printf '%s' "$_p_re" | sed 's|/|\\\\/|g')
+    _jr_lit=$(printf '%s' "$_r_lit" | sed 's|/|\\\\/|g')
+    SED_EXPR="${SED_EXPR:+$SED_EXPR; }s|${_p_re}/|${_r_lit}/|g; s|${_p_re}\\(${B}\\)|${_r_lit}\\1|g; s|${_p_re}$|${_r_lit}|g"
+    SED_EXPR="${SED_EXPR}; s|${_jp_re}\\\\/|${_jr_lit}\\\\/|g; s|${_jp_re}\\\\\"|${_jr_lit}\\\\\"|g; s|${_jp_re}\\(${B}\\)|${_jr_lit}\\1|g; s|${_jp_re}$|${_jr_lit}|g"
+  }
+  _add_rule "/mnt/user/${SRC}/emulated/${SRC}" "/mnt/user/${DST}/emulated/${DST}"
+  _add_rule "/mnt/pass_through/${SRC}/emulated/${SRC}" "/mnt/pass_through/${DST}/emulated/${DST}"
+  _add_rule "/data/user/${SRC}/${ESC_PKG}" "/data/user/${DST}/${PKG}"
+  _add_rule "/data/user_de/${SRC}/${ESC_PKG}" "/data/user_de/${DST}/${PKG}"
+  _add_rule "/data/media/${SRC}" "/data/media/${DST}"
+  _add_rule "/storage/emulated/${SRC}" "/storage/emulated/${DST}"
+  if [ "$SRC" = "0" ]; then
+    _add_rule "/data/data/${ESC_PKG}" "/data/user/${DST}/${PKG}"
+  fi
+
+  _text_dirs=""
+  _db_dirs=""
+  case "$_root" in
+    /data/media/*)
+      [ -d "$_root/files" ] && [ ! -L "$_root/files" ] && _text_dirs="$_root/files" && _db_dirs="$_root/files"
+      ;;
+    *)
+      for _sub in shared_prefs files no_backup app_webview; do
+        [ -d "$_root/$_sub" ] && [ ! -L "$_root/$_sub" ] && _text_dirs="${_text_dirs:+$_text_dirs }$_root/$_sub"
+      done
+      for _sub in databases files no_backup app_webview; do
+        [ -d "$_root/$_sub" ] && [ ! -L "$_root/$_sub" ] && _db_dirs="${_db_dirs:+$_db_dirs }$_root/$_sub"
+      done
+      ;;
+  esac
+
+  # 1. Plain-text config files: batch grep pre-filter first so sed only runs on real hits.
+  _rw_tmp="${WORK:-/tmp}"
+  if [ -n "$_text_dirs" ]; then
+    _hits_file="$_rw_tmp/.rw_hits.$$"
+    # shellcheck disable=SC2086
+    find $_text_dirs -type f \( \
+      -iname '*.xml' -o -iname '*.json' -o -iname '*.conf' -o -iname '*.cfg' \
+      -o -iname '*.ini' -o -iname '*.prop' -o -iname '*.properties' \
+      -o -iname '*.txt' -o -iname '*.prefs' \
+    \) -exec grep -lE "$GREP_RE" {} + > "$_hits_file" 2>/dev/null || true
+    while IFS= read -r _f; do
+      [ -n "$_f" ] && [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+      assert_safe_dst_path "$_f"
+      if is_binary_file "$_f"; then
+        log_file_only "SKIP binary file matching User $SRC path pattern: $_f"
+        continue
+      fi
+      _o_uid=$(stat -c '%u' "$_f" 2>/dev/null)
+      _o_gid=$(stat -c '%g' "$_f" 2>/dev/null)
+      _o_mode=$(stat -c '%a' "$_f" 2>/dev/null)
+      _o_ctx=$(ls -Zd "$_f" 2>/dev/null | tr -d '\r' | tr ' \t' '\n\n' | grep -E '^u:object_r:[^:]+:s0(:[A-Za-z0-9_,.-]+)?$' | grep -v ':unlabeled:' | head -n 1)
+      log_file_only "--- PATH REWRITE MATCH: $_f ---"
+      sed -i "$SED_EXPR" "$_f" || continue
+      [ -n "$_o_uid" ] && [ -n "$_o_gid" ] && chown -h "$_o_uid:$_o_gid" "$_f" 2>/dev/null || chown -h "$TARGET_UID_NUM:$TARGET_UID_NUM" "$_f" 2>/dev/null || true
+      [ -n "$_o_mode" ] && chmod "$_o_mode" "$_f" 2>/dev/null || true
+      if [ "$SE_MODE" != "Disabled" ]; then
+        [ -n "$_o_ctx" ] && chcon -h "$_o_ctx" "$_f" 2>/dev/null || chcon -h "$CTX" "$_f" 2>/dev/null || true
+      fi
+      PATCHED=$((PATCHED + 1))
+      log "Rewrote User $SRC paths -> User $DST in ${_f#$_root/}"
+    done < "$_hits_file"
+    rm -f "$_hits_file"
+  fi
+
+  # 2. SQLite databases: never run raw sed; update via sqlite3 if available, else warn.
+  if [ -n "$_db_dirs" ]; then
+    _db_hits="$_rw_tmp/.rw_dbs.$$"
+    # shellcheck disable=SC2086
+    find $_db_dirs -type f \( -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' \) > "$_db_hits" 2>/dev/null || true
+    while IFS= read -r _db; do
+      [ -n "$_db" ] && [ -f "$_db" ] && [ ! -L "$_db" ] || continue
+      rewrite_sqlite_db "$_db" "$CTX" "$DB_GREP_RE"
+    done < "$_db_hits"
+    rm -f "$_db_hits"
+  fi
 }
 
 file_sha256() {
@@ -1314,9 +1526,15 @@ run_one_pkg() {
 
   if [ "$FIX_XML" = "1" ] && [ -n "$SRC" ] && [ "$SRC" != "$DST" ]; then
     PATCHED=0
-    rewrite_xml "$DST_CE"
-    rewrite_xml "$DST_DE"
-    [ "$PATCHED" -eq 0 ] && log "No hardcoded User $SRC XML paths found."
+    DB_PATCHED=0
+    rewrite_paths "$DST_CE"
+    rewrite_paths "$DST_DE"
+    [ "$INC_EXT" = "1" ] && [ -d "$DST_EXT" ] && rewrite_paths "$DST_EXT"
+    if [ "$PATCHED" -eq 0 ] && [ "$DB_PATCHED" -eq 0 ]; then
+      log "No hardcoded User $SRC paths found."
+    else
+      log "Path rewrite complete: $PATCHED text file(s), $DB_PATCHED SQLite DB(s) updated."
+    fi
   fi
 
   if [ "$ITEM_MODE" = "restore" ]; then

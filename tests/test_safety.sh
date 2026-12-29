@@ -23,7 +23,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 # Extract only helper function definitions from sync.sh (skip top-level setup code).
 awk '
-  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|rewrite_xml|fix_links|ctx_of|own_tree|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
+  /^(valid_uid|valid_pkg|assert_safe_dst_path|with_entries|copy_into|copy_tree|tar_ok|restore_tree|is_binary_file|rewrite_sqlite_db|rewrite_paths|fix_links|ctx_of|own_tree|apply_media_attrs|file_sha256|verify_part_sha256|save_user_perms)\(\)/ { cap=1 }
   cap { print }
   cap && /^\}/ { cap=0 }
 ' "$SYNC_SH" > "$TMP_DIR/helpers.sh"
@@ -105,35 +105,170 @@ else
   bad "helper test failed: $OUT"
 fi
 
-echo "=== 3. Test XML rewrite, fix_links, and exclusions ==="
-mkdir -p "$TMP_DIR/xmltest/shared_prefs"
-cat > "$TMP_DIR/xmltest/shared_prefs/prefs.xml" <<'XEOF'
+echo "=== 3. Test rewrite_paths, fix_links, and exclusions ==="
+mkdir -p "$TMP_DIR/rw/shared_prefs" "$TMP_DIR/rw/files" "$TMP_DIR/rw/no_backup" "$TMP_DIR/rw/app_webview" "$TMP_DIR/rw/databases" "$TMP_DIR/rw_ext/files"
+cat > "$TMP_DIR/rw/shared_prefs/prefs.xml" <<'XEOF'
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
   <string name="db">/data/user/10/com.example.app/databases/main.db</string>
+  <string name="ce_bare">/data/user/10/com.example.app</string>
   <string name="de">/data/user_de/10/com.example.app/files/key</string>
+  <string name="de_bare">/data/user_de/10/com.example.app</string>
+  <string name="med">/data/media/10/DCIM/a.jpg</string>
   <string name="ext">/storage/emulated/10/Android/data/com.example.app/files</string>
   <string name="other">/storage/emulated/10</string>
+  <string name="mnt">/mnt/user/10/emulated/10/Download/x</string>
+  <string name="pt">/mnt/pass_through/10/emulated/10/Music/y</string>
+  <string name="uri">file:///data/user/10/com.example.app/files/u.bin</string>
+  <string name="dd_keep">/data/data/com.example.app/files/keep</string>
+  <string name="u100_keep">/storage/emulated/100/stay</string>
+  <string name="pkg_keep">/data/user/10/com.example.app.other/stay</string>
 </map>
 XEOF
+cat > "$TMP_DIR/rw/files/cfg.json" <<'JEOF'
+{
+  "ce": "\/data\/user\/10\/com.example.app\/files\/a",
+  "ce_bare": "\/data\/user\/10\/com.example.app",
+  "de": "\/data\/user_de\/10\/com.example.app",
+  "med": "\/data\/media\/10\/Download",
+  "uri": "file:\/\/\/storage\/emulated\/10\/x.png",
+  "mnt": "\/mnt\/user\/10\/emulated\/10\/a",
+  "pt": "\/mnt\/pass_through\/10\/emulated\/10\/b",
+  "nested": "{\"p\":\"\/data\/user\/10\/com.example.app\"}",
+  "keep": "\/storage\/emulated\/100\/nope"
+}
+JEOF
+printf 'dir=/storage/emulated/10/conf\n' > "$TMP_DIR/rw/no_backup/app.ini"
+printf 'cache=/data/user/10/com.example.app/app_webview\n' > "$TMP_DIR/rw/app_webview/web.properties"
+printf 'extdir=/data/media/10/Android/data/com.example.app/files\n' > "$TMP_DIR/rw_ext/files/ext.txt"
+printf 'binary\000/storage/emulated/10/bin\n' > "$TMP_DIR/rw/files/fake.txt"
+chmod 640 "$TMP_DIR/rw/no_backup/app.ini"
 
+# Fake SQLite header with SRC path string (no real sqlite3 needed for warning check)
+printf 'SQLite format 3\000/data/user/10/com.example.app/databases/main.db\n' > "$TMP_DIR/rw/databases/test.db"
+
+RW_LOG="$TMP_DIR/rw.log"
 sh -c "
-  PKG='com.example.app'; SRC=10; DST=11; PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1110123
+  PKG='com.example.app'; SRC=10; DST=11; PATCHED=0; DB_PATCHED=0; SE_MODE='Enforcing'; TARGET_UID_NUM=1110123; WORK='$TMP_DIR'
+  . '$TMP_DIR/helpers.sh'
+  log() { printf '%s\n' \"\$*\" >> '$RW_LOG'; }; log_file_only() { :; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'u:object_r:app_data_file:s0:c1,c2,c522,c768'; }
+  chown() { :; }; chcon() { echo \"chcon \$*\" >> '$RW_LOG'; }
+  command() { [ \"\$2\" = 'sqlite3' ] && return 1; builtin command \"\$@\"; }
+  rewrite_paths '$TMP_DIR/rw'
+  rewrite_paths '$TMP_DIR/rw_ext'
+  [ \"\$PATCHED\" -eq 5 ] || { echo \"PATCHED=\$PATCHED\"; exit 1; }
+  [ \"\$DB_PATCHED\" -eq 0 ] || exit 2
+"
+if grep -q '/data/user/11/com.example.app/databases/main.db' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '>/data/user/11/com.example.app<' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/data/user_de/11/com.example.app/files/key' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '>/data/user_de/11/com.example.app<' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/data/media/11/DCIM/a.jpg' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/storage/emulated/11/Android/data/com.example.app/files' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '>/storage/emulated/11<' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/mnt/user/11/emulated/11/Download/x' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/mnt/pass_through/11/emulated/11/Music/y' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q 'file:///data/user/11/com.example.app/files/u.bin' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/data/data/com.example.app/files/keep' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/storage/emulated/100/stay' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -q '/data/user/10/com.example.app.other/stay' "$TMP_DIR/rw/shared_prefs/prefs.xml" \
+  && grep -qF '\/data\/user\/11\/com.example.app\/files\/a' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '"ce_bare": "\/data\/user\/11\/com.example.app"' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\/data\/user_de\/11\/com.example.app' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\/data\/media\/11\/Download' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF 'file:\/\/\/storage\/emulated\/11\/x.png' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\/mnt\/user\/11\/emulated\/11\/a' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\/mnt\/pass_through\/11\/emulated\/11\/b' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\"\/data\/user\/11\/com.example.app\"' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -qF '\/storage\/emulated\/100\/nope' "$TMP_DIR/rw/files/cfg.json" \
+  && grep -q '/storage/emulated/11/conf' "$TMP_DIR/rw/no_backup/app.ini" \
+  && [ "$(stat -c '%a' "$TMP_DIR/rw/no_backup/app.ini")" = "640" ] \
+  && grep -q '/data/user/11/com.example.app/app_webview' "$TMP_DIR/rw/app_webview/web.properties" \
+  && grep -q '/data/media/11/Android/data/com.example.app/files' "$TMP_DIR/rw_ext/files/ext.txt" \
+  && grep -q '/storage/emulated/10/bin' "$TMP_DIR/rw/files/fake.txt" \
+  && grep -q 'WARNING: sqlite3 not available' "$RW_LOG" \
+  && grep -q 'chcon -h' "$RW_LOG"; then
+  ok "rewrite_paths rewrites all path forms (JSON-escaped, file://, /mnt/*, CE/DE/EXT), skips binaries, preserves mode/ctx, warns on SQLite"
+else
+  bad "rewrite_paths failed for User 10 -> User 11"
+  cat "$TMP_DIR/rw/shared_prefs/prefs.xml"
+  cat "$TMP_DIR/rw/files/cfg.json"
+  cat "$RW_LOG"
+fi
+
+# Test /data/data/$PKG rewriting when SRC=0 -> DST=11
+mkdir -p "$TMP_DIR/rw0/shared_prefs"
+cat > "$TMP_DIR/rw0/shared_prefs/p.xml" <<'ZEOF'
+<map>
+  <string name="dd">/data/data/com.example.app/files/a</string>
+  <string name="dd_bare">/data/data/com.example.app</string>
+  <string name="dd_j">\/data\/data\/com.example.app\/b</string>
+  <string name="dd_other">/data/data/com.example.app.extra/c</string>
+</map>
+ZEOF
+sh -c "
+  PKG='com.example.app'; SRC=0; DST=11; PATCHED=0; DB_PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1110123; WORK='$TMP_DIR'
   . '$TMP_DIR/helpers.sh'
   log() { :; }; log_file_only() { :; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'x'; }
-  chown() { :; }; chmod() { :; }; chcon() { :; }
-  rewrite_xml '$TMP_DIR/xmltest'
+  chown() { :; }; chcon() { :; }
+  rewrite_paths '$TMP_DIR/rw0'
   [ \"\$PATCHED\" -eq 1 ] || exit 1
 "
-if grep -q '/data/user/11/com.example.app/databases/main.db' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
-  && grep -q '/data/user_de/11/com.example.app/files/key' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
-  && grep -q '/storage/emulated/11/Android/data/com.example.app/files' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
-  && grep -q '>/storage/emulated/11<' "$TMP_DIR/xmltest/shared_prefs/prefs.xml" \
-  && ! grep -q '/10' "$TMP_DIR/xmltest/shared_prefs/prefs.xml"; then
-  ok "rewrite_xml dynamically rewrites User 10 -> User 11"
+if grep -q '/data/user/11/com.example.app/files/a' "$TMP_DIR/rw0/shared_prefs/p.xml" \
+  && grep -q '>/data/user/11/com.example.app<' "$TMP_DIR/rw0/shared_prefs/p.xml" \
+  && grep -qF '\/data\/user\/11\/com.example.app\/b' "$TMP_DIR/rw0/shared_prefs/p.xml" \
+  && grep -q '/data/data/com.example.app.extra/c' "$TMP_DIR/rw0/shared_prefs/p.xml"; then
+  ok "rewrite_paths rewrites /data/data/\$PKG only when SRC=0 without touching prefix-matching packages"
 else
-  bad "rewrite_xml failed for User 10 -> User 11"
-  cat "$TMP_DIR/xmltest/shared_prefs/prefs.xml"
+  bad "rewrite_paths SRC=0 /data/data test failed"
+  cat "$TMP_DIR/rw0/shared_prefs/p.xml"
+fi
+
+# Test SQLite rewriting with real sqlite3 (using python3-backed sqlite3 shim if CLI absent)
+python3 - "$TMP_DIR/rw_sql/databases/app.db" <<'PYEOF'
+import os, sqlite3, sys
+p = sys.argv[1]
+os.makedirs(os.path.dirname(p), exist_ok=True)
+con = sqlite3.connect(p)
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("CREATE TABLE cfg (id INTEGER PRIMARY KEY, val TEXT, raw BLOB)")
+con.execute("INSERT INTO cfg (val, raw) VALUES (?, ?)", ("/data/user/10/com.example.app/files/a", b"\x00/data/user/10/com.example.app/blob"))
+con.execute("INSERT INTO cfg (val, raw) VALUES (?, ?)", ("/storage/emulated/10", b"ok"))
+con.execute("INSERT INTO cfg (val, raw) VALUES (?, ?)", ("/storage/emulated/100/stay", b"ok"))
+con.execute("INSERT INTO cfg (val, raw) VALUES (?, ?)", ('{"p":"\\/data\\/user\\/10\\/com.example.app\\/x"}', b"ok"))
+con.commit()
+con.close()
+PYEOF
+if command -v sqlite3 >/dev/null 2>&1; then
+  SQL_CMD_OK=1
+else
+  SQL_CMD_OK=0
+fi
+if [ "$SQL_CMD_OK" -eq 1 ]; then
+  sh -c "
+    PKG='com.example.app'; SRC=10; DST=11; PATCHED=0; DB_PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1110123; WORK='$TMP_DIR'
+    . '$TMP_DIR/helpers.sh'
+    log() { :; }; log_file_only() { :; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'x'; }
+    chown() { :; }; chcon() { :; }
+    rewrite_paths '$TMP_DIR/rw_sql'
+    [ \"\$DB_PATCHED\" -eq 1 ] || exit 1
+  "
+  if python3 - "$TMP_DIR/rw_sql/databases/app.db" <<'PYEOF'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+rows = con.execute("SELECT id, val, raw FROM cfg ORDER BY id").fetchall()
+assert rows[0][1] == "/data/user/11/com.example.app/files/a", rows[0]
+assert rows[0][2] == b"\x00/data/user/10/com.example.app/blob", rows[0]
+assert rows[1][1] == "/storage/emulated/11", rows[1]
+assert rows[2][1] == "/storage/emulated/100/stay", rows[2]
+assert rows[3][1] == '{"p":"\\/data\\/user\\/11\\/com.example.app\\/x"}', rows[3]
+con.close()
+PYEOF
+  then
+    ok "rewrite_sqlite_db safely checkpoints WAL and updates TEXT columns without touching BLOBs"
+  else
+    bad "rewrite_sqlite_db failed verification"
+  fi
 fi
 
 mkdir -p "$TMP_DIR/linktest"
@@ -141,6 +276,8 @@ ln -s "/data/user/10/com.example.app/files/a" "$TMP_DIR/linktest/l1"
 ln -s "/storage/emulated/10/Downloads/b" "$TMP_DIR/linktest/l2"
 ln -s "/data/media/10/Android/obb/com.example.app/main.obb" "$TMP_DIR/linktest/l3"
 ln -s "/data/media/10/Android/media/com.example.app/WhatsApp" "$TMP_DIR/linktest/l4"
+ln -s "/data/media/10/DCIM/photo.jpg" "$TMP_DIR/linktest/l5"
+ln -s "/data/media/12/Documents/keep.pdf" "$TMP_DIR/linktest/l6"
 ln -s "/etc/passwd" "$TMP_DIR/linktest/badlink"
 sh -c "
   PKG='com.example.app'; SRC=10; DST=12
@@ -157,8 +294,10 @@ if [ "$(readlink "$TMP_DIR/linktest/l1")" = "/data/user/12/com.example.app/files
   && [ "$(readlink "$TMP_DIR/linktest/l2")" = "/storage/emulated/12/Downloads/b" ] \
   && [ "$(readlink "$TMP_DIR/linktest/l3")" = "/data/media/12/Android/obb/com.example.app/main.obb" ] \
   && [ "$(readlink "$TMP_DIR/linktest/l4")" = "/data/media/12/Android/media/com.example.app/WhatsApp" ] \
+  && [ "$(readlink "$TMP_DIR/linktest/l5")" = "/data/media/12/DCIM/photo.jpg" ] \
+  && [ "$(readlink "$TMP_DIR/linktest/l6")" = "/data/media/12/Documents/keep.pdf" ] \
   && [ ! -L "$TMP_DIR/linktest/badlink" ]; then
-  ok "fix_links repoints User 10 -> User 12 (CE/OBB/media) and removes escaping symlinks"
+  ok "fix_links repoints User 10 -> User 12 (CE/OBB/media + general /data/media) and removes escaping symlinks"
 else
   bad "fix_links failed"
 fi
