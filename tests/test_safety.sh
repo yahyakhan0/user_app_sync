@@ -303,6 +303,9 @@ assert "batch_sizes ${sq(askedSrc)} ${sq(askedDst)} ${args}" in html, "batch_siz
 assert "hydrateCachedUI()" in html, "hydrateCachedUI missing"
 for ind in ("appsRefreshInd", "backupsRefreshInd", "logsRefreshInd"):
     assert ind in html, f"missing refresh indicator {ind}"
+assert "appsByPkg" in html and "apps.find(" not in html, "expected O(1) appsByPkg lookups"
+assert "initPkgListEvents()" in html, "missing delegated #pkgList handlers"
+assert "debouncedRenderApps()" in html, "missing debounced search"
 assert "startRestore(pkg, dst, ts, base)" in html, "startRestore missing base arg"
 assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 print("CONTRACTS_OK")

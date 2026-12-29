@@ -151,6 +151,9 @@ svg.m-chev.mx{width:18px;height:18px;color:var(--m-actions)}
 .m-dialog-actions .m-btn{min-height:50px;padding-inline:24px;border-radius:16px}
 .m-dialog-actions .m-btn.sec,.m-dialog-actions .m-btn.err-soft{background:rgba(var(--c2),.5)}
 .m-status-card,#pkgList .m-card{transition:transform .3s cubic-bezier(.25,1.25,.4,1)}
+#pkgList .m-card{content-visibility:auto;contain-intrinsic-size:auto 76px}
+#backupList .m-card{content-visibility:auto;contain-intrinsic-size:auto 116px}
+.m-batch-item{contain:layout style}
 .m-kv-grid{grid-template-columns:1fr;gap:16px}
 .m-kv-grid>div{grid-column:1/-1!important}
 .m-kv-lbl{font-size:17px;font-weight:500;color:var(--m-on-bg)}

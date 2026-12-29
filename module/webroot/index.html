@@ -59,7 +59,7 @@
     <div id="tab-sync" class="m-tab-pane active">
       <div id="heroStatusCard" class="m-status-card">
         <div id="heroTitle" class="m-status-title">Ready</div>
-        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.1.9</div>
+        <div id="heroSub" class="m-status-sub">Source user stays strictly read-only · v1.2.0</div>
         <svg id="heroWatermark" class="m-status-watermark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
         </svg>
@@ -206,7 +206,7 @@
     <div id="tab-apps" class="m-tab-pane">
       <div class="m-search-box">
         <svg class="m-ico mx" viewBox="0 0 1330 1330"><path d="M564 967Q624 967 680.5 950Q737 933 785 901Q805 889 813 889.5Q821 890 835 904L1086 1155Q1097 1166 1107.5 1166.5Q1118 1167 1130 1155L1147 1138Q1159 1126 1159 1116.5Q1159 1107 1147 1095L893 840Q881 828 881.5 820.5Q882 813 895 794Q929 745 947.5 686.5Q966 628 966 565Q966 456 912 363.5Q858 271 765.5 217Q673 163 564 163Q455 163 362.5 217Q270 271 216 363.5Q162 456 162 565Q162 674 216 766.5Q270 859 362.5 913Q455 967 564 967ZM564 882Q478 882 405 839.5Q332 797 289.5 724Q247 651 247 565Q247 479 289.5 406Q332 333 405 290.5Q478 248 564 248Q650 248 722.5 290.5Q795 333 837.5 406Q880 479 880 565Q880 651 837.5 724Q795 797 722.5 839.5Q650 882 564 882Z"/></svg>
-        <input type="text" id="search" placeholder="Search package or app..." oninput="renderApps()" />
+        <input type="text" id="search" placeholder="Search package or app..." oninput="debouncedRenderApps()" />
         <button id="clearSearchBtn" class="m-icon-btn" style="width:28px;height:28px;display:none;" onclick="clearSearch()" aria-label="Clear">
           <svg class="m-ico" style="width:15px;height:15px;color:var(--m-actions);" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -315,7 +315,12 @@ const MOD_DIR = (() => {
 const INSPECT = MOD_DIR + "/scripts/inspect.sh";
 const SYNC_SH = MOD_DIR + "/scripts/sync.sh";
 
-let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.1.9", apps = [], selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, inspecting = false, inspectSeq = 0, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+let cbId = 0, users = [], srcUser = localStorage.getItem("uas_src_user") || "", dstUser = localStorage.getItem("uas_dst_user") || "", modVersion = "v1.2.0", apps = [], appsByPkg = new Map(), selectedPkgs = [], multiMode = false, appFilter = "src", blockedSysUid = false, inspecting = false, inspectSeq = 0, batchInspect = [], lastInspectedKey = "", runState = "IDLE", pollTimer = null, modalResolve = null;
+function setApps(list) {
+  apps = Array.isArray(list) ? list : [];
+  appsByPkg = new Map();
+  for (let i = 0; i < apps.length; i++) appsByPkg.set(apps[i].pkg, apps[i]);
+}
 const INSPECT_CACHE_TTL_MS = 60000;
 const inspectMetaCache = new Map();
 const inspectSizeCache = new Map();
@@ -719,7 +724,7 @@ function hydrateCachedUI() {
   const sys = document.getElementById("incSys").checked ? "1" : "0";
   const cApps = srcUser ? lsGetJson(appsCacheKey(srcUser, dstUser, sys), null) : null;
   if (Array.isArray(cApps) && cApps.length) {
-    apps = cApps;
+    setApps(cApps);
     const srcCount = apps.filter(a => a.inSrc).length;
     const b = document.getElementById("appsBadge");
     b.textContent = String(srcCount);
@@ -926,12 +931,12 @@ function updatePickedAppSummary() {
     badge.textContent = apps.length ? `${apps.filter(a => a.inSrc).length} apps` : "Browse";
   } else if (selectedPkgs.length === 1) {
     const pkg = selectedPkgs[0];
-    const found = apps.find(a => a.pkg === pkg);
+    const found = appsByPkg.get(pkg);
     sum.textContent = found && found.label ? `${found.label} (${pkg})` : pkg;
     badge.textContent = "Change";
   } else {
     const names = selectedPkgs.slice(0, 2).map(p => {
-      const f = apps.find(a => a.pkg === p);
+      const f = appsByPkg.get(p);
       return (f && f.label) ? f.label : p;
     });
     const extra = selectedPkgs.length > 2 ? ` +${selectedPkgs.length - 2} more` : "";
@@ -943,7 +948,7 @@ function updatePickedAppSummary() {
 let appsSeq = 0;
 async function loadApps() {
   const seq = ++appsSeq;
-  if (!srcUser) { apps = []; setRefreshing("appsRefreshInd", false); updateChipLabels(); renderApps(); return; }
+  if (!srcUser) { setApps([]); setRefreshing("appsRefreshInd", false); updateChipLabels(); renderApps(); return; }
   const askedSrc = srcUser, askedDst = dstUser;
   const sys = document.getElementById("incSys").checked ? "1" : "0";
   const cacheKey = appsCacheKey(askedSrc, askedDst, sys);
@@ -952,7 +957,7 @@ async function loadApps() {
   apps.forEach(a => { if (a.label) prevLabelMap[a.pkg] = a.label; });
 
   if (!apps.length && Array.isArray(cached) && cached.length) {
-    apps = cached;
+    setApps(cached);
     updateChipLabels();
     renderApps();
   }
@@ -977,7 +982,7 @@ async function loadApps() {
       const [pkg, inSrc, inDst] = line.split("|");
       return { pkg, inSrc: inSrc === "1", inDst: inDst === "1", label: prevLabelMap[pkg] || "" };
     }).filter(a => validPkg(a.pkg));
-    apps = freshApps;
+    setApps(freshApps);
 
     const validSet = new Set(apps.filter(a => a.inSrc).map(a => a.pkg));
     selectedPkgs = selectedPkgs.filter(p => validSet.has(p));
@@ -1035,7 +1040,14 @@ function setAppFilter(f) {
   renderApps();
 }
 
+let searchTimer = null;
+function debouncedRenderApps() {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { searchTimer = null; renderApps(); }, 90);
+}
+
 function clearSearch() {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
   document.getElementById("search").value = "";
   renderApps();
 }
@@ -1128,15 +1140,19 @@ function updateRowSelectionUI(rowEl, pkg, inDst) {
   const sel = isSelected(pkg);
   rowEl.classList.toggle("selected", sel);
   const stack = rowEl.querySelector(".m-tag-stack");
-  const app = apps.find(a => a.pkg === pkg);
+  const app = appsByPkg.get(pkg);
   if (stack) stack.innerHTML = rowTagsHtml(inDst, sel, !app || app.inSrc);
 }
 
 function refreshVisibleRowsUI() {
+  const selSet = new Set(selectedPkgs);
   document.querySelectorAll("#pkgList .m-row[data-pkg]").forEach(rowEl => {
     const pkg = rowEl.getAttribute("data-pkg");
-    const app = apps.find(a => a.pkg === pkg);
-    updateRowSelectionUI(rowEl, pkg, app ? app.inDst : false);
+    const app = appsByPkg.get(pkg);
+    const sel = selSet.has(pkg);
+    rowEl.classList.toggle("selected", sel);
+    const stack = rowEl.querySelector(".m-tag-stack");
+    if (stack) stack.innerHTML = rowTagsHtml(app ? app.inDst : false, sel, !app || app.inSrc);
   });
 }
 
@@ -1148,14 +1164,101 @@ function toggleAppSelection(pkg, rowEl) {
     selectedPkgs.push(pkg);
   }
   lastInspectedKey = "";
-  const app = apps.find(a => a.pkg === pkg);
+  const app = appsByPkg.get(pkg);
   updateRowSelectionUI(rowEl, pkg, app ? app.inDst : false);
   updateAppsHeader();
   updatePickedAppSummary();
   updateSyncBtn();
 }
 
+let pkgListEventsReady = false;
+function initPkgListEvents() {
+  if (pkgListEventsReady) return;
+  const list = document.getElementById("pkgList");
+  if (!list) return;
+  pkgListEventsReady = true;
+
+  let lpTimer = null, lpFired = false, sx = 0, sy = 0, lpPkg = "";
+  const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+
+  list.addEventListener("contextmenu", e => {
+    if (e.target.closest(".m-row[data-pkg]")) e.preventDefault();
+  });
+
+  list.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const row = e.target.closest(".m-row[data-pkg]");
+    clearLp();
+    lpFired = false;
+    if (!row) return;
+    const pkg = row.getAttribute("data-pkg");
+    const a = appsByPkg.get(pkg);
+    if (!a || !a.inSrc) return;
+    lpPkg = pkg;
+    sx = e.clientX; sy = e.clientY;
+    lpTimer = setTimeout(() => {
+      lpFired = true;
+      lpTimer = null;
+      const firstMulti = !multiMode;
+      if (!multiMode) multiMode = true;
+      if (!isSelected(lpPkg)) {
+        selectedPkgs.push(lpPkg);
+        lastInspectedKey = "";
+      }
+      updateAppsHeader();
+      updateRowSelectionUI(row, lpPkg, a.inDst);
+      updatePickedAppSummary();
+      updateSyncBtn();
+      if (firstMulti) toast("Multi-select mode");
+    }, 420);
+  });
+
+  list.addEventListener("pointermove", e => {
+    if (lpTimer && (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8)) {
+      clearLp();
+    }
+  });
+  list.addEventListener("pointerup", clearLp);
+  list.addEventListener("pointercancel", clearLp);
+
+  list.addEventListener("click", e => {
+    const row = e.target.closest(".m-row[data-pkg]");
+    if (!row) return;
+    if (lpFired) {
+      lpFired = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const pkg = row.getAttribute("data-pkg");
+    const a = appsByPkg.get(pkg);
+    if (!a) return;
+    if (!a.inSrc) {
+      toast(`Only in User ${dstUser}: nothing to copy from User ${srcUser}`);
+      return;
+    }
+    if (multiMode) {
+      toggleAppSelection(pkg, row);
+    } else {
+      const prevPkgs = selectedPkgs;
+      selectedPkgs = [pkg];
+      lastInspectedKey = "";
+      // Patch only previously selected rows and the newly selected row instead of scanning the full list.
+      prevPkgs.forEach(p => {
+        if (p === pkg) return;
+        const oldRow = list.querySelector(`.m-row[data-pkg="${window.CSS && CSS.escape ? CSS.escape(p) : p}"]`);
+        const oldApp = appsByPkg.get(p);
+        if (oldRow) updateRowSelectionUI(oldRow, p, oldApp ? oldApp.inDst : false);
+      });
+      updateRowSelectionUI(row, pkg, a.inDst);
+      updatePickedAppSummary();
+      switchTab("sync");
+    }
+  });
+}
+
 function renderApps() {
+  initPkgListEvents();
   const list = document.getElementById("pkgList");
   const filtered = getFilteredApps();
   updateAppsHeader(filtered.length);
@@ -1165,69 +1268,15 @@ function renderApps() {
     return;
   }
 
+  const selSet = new Set(selectedPkgs);
   const frag = document.createDocumentFragment();
   filtered.forEach(a => {
-    const sel = isSelected(a.pkg);
+    const sel = selSet.has(a.pkg);
     const card = document.createElement("section");
     card.className = "m-card";
     const row = document.createElement("div");
     row.className = "m-row tap" + (sel ? " selected" : "");
     row.setAttribute("data-pkg", a.pkg);
-    row.oncontextmenu = e => { e.preventDefault(); return false; };
-
-    let lpTimer = null, lpFired = false, sx = 0, sy = 0;
-    row.addEventListener("pointerdown", e => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      lpFired = false;
-      if (!a.inSrc) return;
-      sx = e.clientX; sy = e.clientY;
-      lpTimer = setTimeout(() => {
-        lpFired = true;
-        lpTimer = null;
-        const firstMulti = !multiMode;
-        if (!multiMode) multiMode = true;
-        if (!isSelected(a.pkg)) {
-          selectedPkgs.push(a.pkg);
-          lastInspectedKey = "";
-        }
-        updateAppsHeader(filtered.length);
-        refreshVisibleRowsUI();
-        updatePickedAppSummary();
-        updateSyncBtn();
-        if (firstMulti) toast("Multi-select mode");
-      }, 420);
-    });
-    row.addEventListener("pointermove", e => {
-      if (lpTimer && (Math.abs(e.clientX - sx) > 8 || Math.abs(e.clientY - sy) > 8)) {
-        clearTimeout(lpTimer);
-        lpTimer = null;
-      }
-    });
-    const clearLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
-    row.addEventListener("pointerup", clearLp);
-    row.addEventListener("pointercancel", clearLp);
-
-    row.onclick = e => {
-      if (lpFired) {
-        lpFired = false;
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      if (!a.inSrc) {
-        toast(`Only in User ${dstUser}: nothing to copy from User ${srcUser}`);
-        return;
-      }
-      if (multiMode) {
-        toggleAppSelection(a.pkg, row);
-      } else {
-        selectedPkgs = [a.pkg];
-        lastInspectedKey = "";
-        refreshVisibleRowsUI();
-        updatePickedAppSummary();
-        switchTab("sync");
-      }
-    };
 
     const icon = `<div class="m-app-icon-wrap">${appIconHtml(a.pkg, a.label)}</div>`;
     const main = a.label
@@ -1369,7 +1418,7 @@ async function inspectSingleApp(pkg, force) {
   blockedSysUid = false;
   batchInspect = [];
   inspecting = !cachedMeta;
-  const found = apps.find(a => a.pkg === pkg);
+  const found = appsByPkg.get(pkg);
   const label = (found && found.label) ? found.label : pkg;
 
   document.getElementById("infoCard").style.display = "block";
@@ -1478,7 +1527,7 @@ async function inspectBatchApps(force) {
   blockedSysUid = false;
 
   const items = pkgsSnapshot.map(pkg => {
-    const found = apps.find(a => a.pkg === pkg);
+    const found = appsByPkg.get(pkg);
     const label = (found && found.label) ? found.label : pkg;
     const cKey = inspectCacheKey(askedSrc, askedDst, pkg);
     const meta = force ? null : getCached(inspectMetaCache, cKey);
@@ -1576,7 +1625,7 @@ async function inspectBatchApps(force) {
       it.inDst = meta.inDst;
       it.keystoreWarn = meta.keystoreWarn;
       it.metaLoaded = true;
-      const found = apps.find(a => a.pkg === pkg);
+      const found = appsByPkg.get(pkg);
       if (found) found.inDst = meta.inDst;
       patchRow(it);
     });

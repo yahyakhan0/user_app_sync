@@ -48,9 +48,12 @@
   }
   const kick = () => { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } };
 
-  /* Displacement map: Kyant lens SDF for a capsule */
+  /* Displacement map: Kyant lens SDF for a capsule (cached by dimensions) */
+  const mapCache = new Map();
   function map(w, h, height, depth, rad = h / 2) {
     if (!w || !h) return "";
+    const key = `${w}x${h}:${height}:${depth}:${rad}`;
+    if (mapCache.has(key)) return mapCache.get(key);
     const c = document.createElement("canvas"); c.width = w; c.height = h;
     const g = c.getContext("2d"), img = g.createImageData(w, h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -67,7 +70,10 @@
       img.data.set([128 + 127 * dx, 128 + 127 * dy, 128, 255], i);
     }
     g.putImageData(img, 0, 0);
-    return c.toDataURL();
+    const url = c.toDataURL();
+    if (mapCache.size > 16) mapCache.delete(mapCache.keys().next().value);
+    mapCache.set(key, url);
+    return url;
   }
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("style", "position:absolute;width:0;height:0");
