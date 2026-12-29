@@ -483,6 +483,9 @@ assert 'appFilter === "u0"' not in html, "stale u0 filter check remains"
 assert "LABEL_CACHE_KEY" in html and "appLabelCache" in html, "missing persistent appLabelCache"
 assert "updateRowLabelUI(" in html and "resolveMissingLabels(" in html, "missing in-place label updater"
 assert "yieldFrame()" in html, "missing yieldFrame helper"
+liquid_js = open(sys.argv[2].replace("scripts/inspect.sh", "webroot/liquid.js"), encoding="utf-8").read()
+assert 'documentElement.style.setProperty("--c"' not in liquid_js, "liquid.js must not set --c on documentElement"
+assert 'largeHeader.style.setProperty("--c"' in liquid_js and ".m-large-header" in liquid_js, "liquid.js must set --c on .m-large-header"
 print("CONTRACTS_OK")
 PYEOF
 then

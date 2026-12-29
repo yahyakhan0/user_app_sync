@@ -153,5 +153,15 @@
   addEventListener("pointercancel", release);
 
   /* collapsing large title */
-  addEventListener("scroll", () => document.documentElement.style.setProperty("--c", Math.min(1, scrollY / 44)), { passive: true });
+  let largeHeader = document.querySelector(".m-large-header");
+  let lastCollapse = -1;
+  addEventListener("scroll", () => {
+    if (!largeHeader || !largeHeader.isConnected) largeHeader = document.querySelector(".m-large-header");
+    if (!largeHeader) return;
+    const c = Math.min(1, Math.max(0, scrollY / 44));
+    if (c !== lastCollapse) {
+      lastCollapse = c;
+      largeHeader.style.setProperty("--c", c);
+    }
+  }, { passive: true });
 })();
