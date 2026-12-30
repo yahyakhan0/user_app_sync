@@ -44,20 +44,39 @@ jobs:
           sh scripts/build_sqlite3.sh
           ls -lh module/bin/arm64-v8a/sqlite3 module/bin/armeabi-v7a/sqlite3
           file module/bin/arm64-v8a/sqlite3 module/bin/armeabi-v7a/sqlite3
+          readelf -l module/bin/arm64-v8a/sqlite3 | grep -A 2 -E 'TLS|Type'
+          readelf -l module/bin/armeabi-v7a/sqlite3 | grep -A 2 -E 'TLS|Type'
 
       - name: Build module zip
         run: |
           sh scripts/build.sh
           python3 - "dist/${{ steps.meta.outputs.zip_name }}" <<'PYEOF'
-          import sys, zipfile
+          import struct, sys, zipfile
           zpath = sys.argv[1]
           with zipfile.ZipFile(zpath) as zf:
               infos = {zi.filename: zi for zi in zf.infolist()}
-          for need in ("bin/arm64-v8a/sqlite3", "bin/armeabi-v7a/sqlite3"):
-              assert need in infos, f"Missing {need} in {zpath}"
-              mode = (infos[need].external_attr >> 16) & 0o777
-              assert mode == 0o755, f"Expected 0755 on {need}, got {oct(mode)}"
-              print(f"Verified {need}: mode={oct(mode)} size={infos[need].file_size}")
+              for need, min_align in (("bin/arm64-v8a/sqlite3", 64), ("bin/armeabi-v7a/sqlite3", 32)):
+                  assert need in infos, f"Missing {need} in {zpath}"
+                  mode = (infos[need].external_attr >> 16) & 0o777
+                  assert mode == 0o755, f"Expected 0755 on {need}, got {oct(mode)}"
+                  data = zf.read(need)
+                  assert data[:4] == b"\x7fELF", f"{need} is not ELF"
+                  endian = "<" if data[5] == 1 else ">"
+                  if data[4] == 2:
+                      e_phoff = struct.unpack_from(endian + "Q", data, 32)[0]
+                      e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 54)
+                      for i in range(e_phnum):
+                          p_type, _, _, p_vaddr, _, _, _, p_align = struct.unpack_from(endian + "IIQQQQQQ", data, e_phoff + i * e_phentsize)
+                          if p_type == 7:
+                              assert p_align >= min_align and p_vaddr % p_align == 0 and p_vaddr % min_align == 0, f"Bad PT_TLS in {need}: align={p_align} vaddr={hex(p_vaddr)}"
+                  elif data[4] == 1:
+                      e_phoff = struct.unpack_from(endian + "I", data, 28)[0]
+                      e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 42)
+                      for i in range(e_phnum):
+                          p_type, _, p_vaddr, _, _, _, _, p_align = struct.unpack_from(endian + "IIIIIIII", data, e_phoff + i * e_phentsize)
+                          if p_type == 7:
+                              assert p_align >= min_align and p_vaddr % p_align == 0 and p_vaddr % min_align == 0, f"Bad PT_TLS in {need}: align={p_align} vaddr={hex(p_vaddr)}"
+                  print(f"Verified {need}: mode={oct(mode)} size={infos[need].file_size} min_tls_align={min_align}")
           PYEOF
 
       - name: Upload build artifact

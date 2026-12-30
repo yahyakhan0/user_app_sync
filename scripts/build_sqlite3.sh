@@ -69,6 +69,88 @@ if [ ! -f "$SRC_DIR/sqlite3.c" ] || [ ! -f "$SRC_DIR/shell.c" ]; then
   exit 1
 fi
 
+# Force native ELF .tdata alignment >= 64 (arm64-v8a) / >= 32 (armeabi-v7a) so
+# static Bionic executables satisfy PT_TLS alignment & skew checks even when
+# Clang defaults to -femulated-tls at API < 29.
+TLS_ALIGN_C="$TMP_DIR/tls_align.c"
+cat > "$TLS_ALIGN_C" <<'CEOF'
+#if defined(__aarch64__)
+__asm__(
+  ".section .tdata,\"awT\",@progbits\n"
+  ".p2align 6\n"
+  ".globl uas_bionic_tls_align\n"
+  "uas_bionic_tls_align:\n"
+  ".byte 1\n"
+  ".zero 63\n"
+  ".text\n"
+);
+#elif defined(__arm__)
+__asm__(
+  ".section .tdata,\"awT\",%progbits\n"
+  ".p2align 5\n"
+  ".globl uas_bionic_tls_align\n"
+  "uas_bionic_tls_align:\n"
+  ".byte 1\n"
+  ".zero 31\n"
+  ".text\n"
+);
+#endif
+CEOF
+
+verify_elf_tls() {
+  _bin="$1"
+  _abi="$2"
+  python3 - "$_bin" "$_abi" <<'PYEOF'
+import struct, sys
+
+path, abi = sys.argv[1], sys.argv[2]
+min_align = {"arm64-v8a": 64, "armeabi-v7a": 32}.get(abi, 0)
+data = open(path, "rb").read()
+assert data[:4] == b"\x7fELF", f"{path} is not an ELF binary"
+ei_class = data[4]
+ei_data = data[5]
+endian = "<" if ei_data == 1 else ">"
+PT_TLS = 7
+tls = []
+if ei_class == 2:
+    e_phoff = struct.unpack_from(endian + "Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 54)
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
+            endian + "IIQQQQQQ", data, off
+        )
+        if p_type == PT_TLS:
+            tls.append((p_vaddr, p_filesz, p_memsz, p_align))
+elif ei_class == 1:
+    e_phoff = struct.unpack_from(endian + "I", data, 28)[0]
+    e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 42)
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = struct.unpack_from(
+            endian + "IIIIIIII", data, off
+        )
+        if p_type == PT_TLS:
+            tls.append((p_vaddr, p_filesz, p_memsz, p_align))
+else:
+    raise SystemExit(f"Unsupported ELF class {ei_class} in {path}")
+
+for p_vaddr, p_filesz, p_memsz, p_align in tls:
+    skew = p_vaddr % p_align if p_align else -1
+    if p_align < min_align:
+        raise SystemExit(
+            f"ERROR: {path} ({abi}) PT_TLS p_align={p_align} < {min_align} (vaddr={hex(p_vaddr)})"
+        )
+    if skew != 0 or (min_align and p_vaddr % min_align != 0):
+        raise SystemExit(
+            f"ERROR: {path} ({abi}) PT_TLS skew={skew} vaddr={hex(p_vaddr)} p_align={p_align}"
+        )
+    print(f"Verified {abi} PT_TLS: p_align={p_align} (min {min_align}), skew=0, vaddr={hex(p_vaddr)}, filesz={p_filesz}, memsz={p_memsz}")
+if not tls:
+    print(f"Verified {abi}: no PT_TLS segment present")
+PYEOF
+}
+
 CFLAGS="-Os -pipe -static \
   -DSQLITE_THREADSAFE=0 \
   -DSQLITE_OMIT_LOAD_EXTENSION \
@@ -94,11 +176,12 @@ build_abi() {
   OUT_BIN="$DEST_DIR/sqlite3"
   echo "Building $ABI -> $OUT_BIN ..."
   # shellcheck disable=SC2086
-  "$CC" $CFLAGS "$SRC_DIR/shell.c" "$SRC_DIR/sqlite3.c" -o "$OUT_BIN" $LDFLAGS
+  "$CC" $CFLAGS "$TLS_ALIGN_C" "$SRC_DIR/shell.c" "$SRC_DIR/sqlite3.c" -o "$OUT_BIN" $LDFLAGS
   if [ -x "$STRIP" ]; then
     "$STRIP" --strip-all "$OUT_BIN"
   fi
   chmod 0755 "$OUT_BIN"
+  verify_elf_tls "$OUT_BIN" "$ABI"
   ls -lh "$OUT_BIN"
   if command -v file >/dev/null 2>&1; then
     file "$OUT_BIN"

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# User App Data Sync v1.2.3
+# User App Data Sync v1.2.4
 export PATH="/system/bin:/system/xbin:/vendor/bin:/data/adb/ksu/bin:$PATH"
 umask 077
 
@@ -610,9 +610,15 @@ save_user_perms() {
     }
   ' >> "$OUT_FILE"
   appops get --user "$U_ID" "$PKG" 2>/dev/null | tr -d '\r' | awk '
-    /^No operations/ { next }
+    {
+      raw = $0
+      sub(/^[[:space:]]+/, "")
+    }
+    /^No operations/ { in_uid = 0; next }
     /^Uid mode:/ {
       sub(/^Uid mode:[[:space:]]*/, "")
+      if ($0 == "") { in_uid = 1; next }
+      in_uid = 0
       if ($0 ~ /^[A-Z0-9_]+:[[:space:]]*(allow|ignore|deny|foreground|errored)/) {
         op = $1; sub(/:$/, "", op)
         mode = $2; sub(/[;,].*$/, "", mode)
@@ -623,8 +629,13 @@ save_user_perms() {
     /^[A-Z0-9_]+:[[:space:]]*(allow|ignore|deny|foreground|errored)/ {
       op = $1; sub(/:$/, "", op)
       mode = $2; sub(/[;,].*$/, "", mode)
-      if (op != "" && mode ~ /^(allow|ignore|deny|foreground|errored)$/) print "APPOP|" op "|" mode
+      if (op != "" && mode ~ /^(allow|ignore|deny|foreground|errored)$/) {
+        if (in_uid && raw ~ /^[[:space:]]+/) print "APPOP_UID|" op "|" mode
+        else print "APPOP|" op "|" mode
+      }
+      next
     }
+    { in_uid = 0 }
   ' >> "$OUT_FILE"
   CAP_SSAID=$(read_ssaid_for_user "$U_ID")
   [ -n "$CAP_SSAID" ] && echo "SSAID|$CAP_SSAID" >> "$OUT_FILE"
@@ -1061,12 +1072,12 @@ rewrite_sqlite_db() {
   _sql_err="${WORK:-/tmp}/.sql_err.$$"
 
   # Checkpoint any unmerged WAL on the target copy first.
-  if ! run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
+  if ! run_sqlite3 "$_sqlite3" -batch -noheader -init /dev/null "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
     log_file_only "WARNING: wal_checkpoint(TRUNCATE) failed on ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
   fi
 
   # Classify tables as V (virtual) or T (regular) so virtual tables and FTS/RTree shadow tables are skipped.
-  _schema=$(run_sqlite3 "$_sqlite3" "$_db" "SELECT name || '|' || (CASE WHEN lower(ltrim(replace(replace(COALESCE(sql,''), char(10), ' '), char(9), ' '))) LIKE 'create virtual table%' THEN 'V' ELSE 'T' END) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>"$_sql_err") || {
+  _schema=$(run_sqlite3 "$_sqlite3" -batch -noheader -init /dev/null "$_db" "SELECT name || '|' || (CASE WHEN lower(ltrim(replace(replace(COALESCE(sql,''), char(10), ' '), char(9), ' '))) LIKE 'create virtual table%' THEN 'V' ELSE 'T' END) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';" 2>"$_sql_err") || {
     log "WARNING: sqlite3 could not read schema (raw sed skipped) for ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
     rm -f "$_sql_err"
     return 0
@@ -1079,9 +1090,41 @@ rewrite_sqlite_db() {
   _vtabs=$(printf '%s\n' "$_schema" | awk -F'|' '$2 == "V" && $1 != "" { print $1 }')
   _tables=$(printf '%s\n' "$_schema" | awk -F'|' '$2 == "T" && $1 != "" { print $1 }')
 
+  _all_pairs="/mnt/user/$SRC/emulated/$SRC|/mnt/user/$DST/emulated/$DST
+/mnt/pass_through/$SRC/emulated/$SRC|/mnt/pass_through/$DST/emulated/$DST
+/data/user/$SRC/$PKG|/data/user/$DST/$PKG
+/data/user_de/$SRC/$PKG|/data/user_de/$DST/$PKG
+/data/media/$SRC|/data/media/$DST
+/storage/emulated/$SRC|/storage/emulated/$DST"
+  if [ "$SRC" = "0" ]; then
+    _all_pairs="$_all_pairs
+/data/data/$PKG|/data/user/$DST/$PKG"
+  fi
+
+  # Pre-filter to only pairs actually present in the DB/WAL/journal (cuts SQL size & table scans sharply).
+  _pairs=""
+  while IFS='|' read -r _sp _sr; do
+    [ -n "$_sp" ] || continue
+    _p_re=$(printf '%s' "$_sp" | sed 's/\./\\./g')
+    _jp_re=$(printf '%s' "$_p_re" | sed 's|/|\\\\/|g')
+    if binary_grep_match "(${_p_re}|${_jp_re})" "$_db" "${_db}-wal" "${_db}-journal"; then
+      _pairs="${_pairs}${_sp}|${_sr}
+"
+    fi
+  done <<PEOF
+$_all_pairs
+PEOF
+
+  if [ -z "$_pairs" ]; then
+    log_file_only "NOTE: ${_db##*/} matched broad pattern but no specific User $SRC pair after checkpoint."
+    return 0
+  fi
+
   _sql_file="${WORK:-/tmp}/.sql_rw.$$"
   {
     printf '.bail off\n'
+    printf '.headers off\n'
+    printf '.mode list\n'
     printf 'PRAGMA busy_timeout=3000;\n'
     printf 'PRAGMA foreign_keys=OFF;\n'
     printf '%s\n' "$_tables" | while IFS= read -r _tbl; do
@@ -1106,7 +1149,7 @@ VEOF
         continue
       fi
       _qtbl=$(printf '%s' "$_tbl" | sed 's/"/""/g')
-      _cols=$(run_sqlite3 "$_sqlite3" "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
+      _cols=$(run_sqlite3 "$_sqlite3" -batch -noheader -init /dev/null "$_db" "PRAGMA table_info(\"$_qtbl\");" 2>/dev/null | awk -F'|' '
         {
           t = toupper($3)
           if (t == "" || t ~ /(TEXT|CHAR|CLOB)/) print $2
@@ -1117,42 +1160,38 @@ VEOF
       printf '%s\n' "$_cols" | while IFS= read -r _col; do
         [ -n "$_col" ] || continue
         _qcol=$(printf '%s' "$_col" | sed 's/"/""/g')
-        _expr="\"$_qcol\""
-        _cond=""
-        _pairs="/mnt/user/$SRC/emulated/$SRC|/mnt/user/$DST/emulated/$DST
-/mnt/pass_through/$SRC/emulated/$SRC|/mnt/pass_through/$DST/emulated/$DST
-/data/user/$SRC/$PKG|/data/user/$DST/$PKG
-/data/user_de/$SRC/$PKG|/data/user_de/$DST/$PKG
-/data/media/$SRC|/data/media/$DST
-/storage/emulated/$SRC|/storage/emulated/$DST"
-        if [ "$SRC" = "0" ]; then
-          _pairs="$_pairs
-/data/data/$PKG|/data/user/$DST/$PKG"
-        fi
+        # Emit flat, linear per-form UPDATE statements to avoid exponential CASE expansion,
+        # /system/bin/printf E2BIG on Android mksh, and false prefix hits in total_changes().
         while IFS='|' read -r _sp _sr; do
           [ -n "$_sp" ] || continue
           _jsp=$(printf '%s' "$_sp" | sed 's|/|\\/|g')
           _jsr=$(printf '%s' "$_sr" | sed 's|/|\\/|g')
-          # Trailing slash (unescaped & JSON-escaped)
-          _expr="replace($_expr, '${_sp}/', '${_sr}/')"
-          _expr="replace($_expr, '${_jsp}\\/', '${_jsr}\\/')"
-          _cond="${_cond:+$_cond OR }instr(\"$_qcol\", '${_sp}') > 0 OR instr(\"$_qcol\", '${_jsp}') > 0"
-          # Boundary-delimited (no trailing slash) variants
+          # Exact whole-column matches (including file:// URIs) in a single flat value-switched CASE
+          cat <<SQLEOF
+UPDATE "${_qtbl}" SET "${_qcol}" = CASE "${_qcol}" WHEN '${_sp}' THEN '${_sr}' WHEN '${_jsp}' THEN '${_jsr}' WHEN 'file://${_sp}' THEN 'file://${_sr}' WHEN 'file:\/\/${_jsp}' THEN 'file:\/\/${_jsr}' ELSE "${_qcol}" END WHERE typeof("${_qcol}") = 'text' AND "${_qcol}" IN ('${_sp}','${_jsp}','file://${_sp}','file:\/\/${_jsp}');
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_sp}/', '${_sr}/') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_sp}/') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp}\\/', '${_jsr}\\/') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp}\\/') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp}\\"', '${_jsr}\\"') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp}\\"') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_sp} ', '${_sr} ') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_sp} ') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp} ', '${_jsr} ') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp} ') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_sp}''', '${_sr}''') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_sp}''') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp}''', '${_jsr}''') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp}''') > 0;
+SQLEOF
           for _d in '"' '<' '&' ',' ';' ')' ']' '}' '?' '#'; do
-            _expr="replace($_expr, '${_sp}${_d}', '${_sr}${_d}')"
-            _expr="replace($_expr, '${_jsp}${_d}', '${_jsr}${_d}')"
+            cat <<SQLEOF
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_sp}${_d}', '${_sr}${_d}') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_sp}${_d}') > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp}${_d}', '${_jsr}${_d}') WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp}${_d}') > 0;
+SQLEOF
           done
-          _expr="replace($_expr, '${_sp} ', '${_sr} ')"
-          _expr="replace($_expr, '${_jsp} ', '${_jsr} ')"
-          _expr="replace($_expr, '${_sp}''', '${_sr}''')"
-          _expr="replace($_expr, '${_jsp}''', '${_jsr}''')"
-          _expr="replace($_expr, '${_jsp}\\\"', '${_jsr}\\\"')"
-          # Exact whole-column match (including file:// URIs)
-          _expr="CASE WHEN $_expr = '${_sp}' THEN '${_sr}' WHEN $_expr = '${_jsp}' THEN '${_jsr}' WHEN $_expr = 'file://${_sp}' THEN 'file://${_sr}' ELSE $_expr END"
+          for _cc in 10 13 9; do
+            cat <<SQLEOF
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_sp}' || char(${_cc}), '${_sr}' || char(${_cc})) WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_sp}' || char(${_cc})) > 0;
+UPDATE "${_qtbl}" SET "${_qcol}" = replace("${_qcol}", '${_jsp}' || char(${_cc}), '${_jsr}' || char(${_cc})) WHERE typeof("${_qcol}") = 'text' AND instr("${_qcol}", '${_jsp}' || char(${_cc})) > 0;
+SQLEOF
+          done
         done <<SQLEOF
 $_pairs
 SQLEOF
-        printf 'UPDATE "%s" SET "%s" = %s WHERE typeof("%s") = '\''text'\'' AND (%s);\n' "$_qtbl" "$_qcol" "$_expr" "$_qcol" "$_cond"
       done
       printf 'COMMIT;\n'
     done
@@ -1164,7 +1203,7 @@ SQLEOF
   fi
 
   _sql_err="${WORK:-/tmp}/.sql_err.$$"
-  _sql_out=$(run_sqlite3 "$_sqlite3" "$_db" < "$_sql_file" 2>"$_sql_err")
+  _sql_out=$(run_sqlite3 "$_sqlite3" -batch -noheader -init /dev/null "$_db" < "$_sql_file" 2>"$_sql_err")
   _sql_rc=$?
   rm -f "$_sql_file"
   if [ -s "$_sql_err" ]; then
@@ -1180,7 +1219,7 @@ SQLEOF
   _changed=$(printf '%s\n' "$_sql_out" | tr -d '\r' | sed -n 's/^__UAS_CHANGED__|\([0-9][0-9]*\)$/\1/p' | tail -n 1)
 
   _sql_err="${WORK:-/tmp}/.sql_err.$$"
-  if ! run_sqlite3 "$_sqlite3" "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
+  if ! run_sqlite3 "$_sqlite3" -batch -noheader -init /dev/null "$_db" "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>"$_sql_err"; then
     log_file_only "WARNING: post-update wal_checkpoint(TRUNCATE) failed on ${_db##*/}: $(cat "$_sql_err" 2>/dev/null)"
   fi
   rm -f "$_sql_err"
@@ -1200,7 +1239,9 @@ SQLEOF
   done
 
   case "$_changed" in
-    ''|0|*[!0-9]*) ;;
+    ''|0|*[!0-9]*)
+      log_file_only "NOTE: ${_db##*/} contained User $SRC path strings (e.g. BLOB/freelist/virtual table); 0 TEXT rows updated."
+      ;;
     *)
       DB_PATCHED=$((DB_PATCHED + 1))
       log "Updated $_changed row(s) in SQLite DB ${_db##*/}"

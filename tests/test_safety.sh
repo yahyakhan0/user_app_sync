@@ -270,28 +270,60 @@ PYEOF
     bad "rewrite_sqlite_db failed verification"
   fi
 
-  # Test extensionless Room SQLite DB + WAL with leading NUL bytes, FTS5 virtual/shadow tables, and binary .preferences_pb warning
-  mkdir -p "$TMP_DIR/rw_room/databases" "$TMP_DIR/rw_room/files/datastore"
+  # Test extensionless Room SQLite DB + WAL with leading NUL bytes, FTS5 virtual/shadow tables,
+  # hostile .sqliterc, strict external printf arg-length guard (Android mksh E2BIG), and .preferences_pb warning
+  mkdir -p "$TMP_DIR/rw_room/databases" "$TMP_DIR/rw_room/files/datastore" "$TMP_DIR/home_rc" "$TMP_DIR/sqlwrap"
+  printf '.mode box\n.headers on\n' > "$TMP_DIR/home_rc/.sqliterc"
+  REAL_SQLITE3=$(command -v sqlite3)
+  cat > "$TMP_DIR/sqlwrap/sqlite3" <<SWEOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then exec "$REAL_SQLITE3" --version; fi
+# Capture stdin SQL when running the bulk update script (not PRAGMA/SELECT one-liners).
+_is_bulk=1
+for _a in "\$@"; do
+  case "\$_a" in
+    PRAGMA*|SELECT*) _is_bulk=0 ;;
+  esac
+done
+if [ "\$_is_bulk" -eq 1 ]; then
+  tee "$TMP_DIR/captured_sql.txt" | exec "$REAL_SQLITE3" "\$@"
+else
+  exec "$REAL_SQLITE3" "\$@"
+fi
+SWEOF
+  chmod +x "$TMP_DIR/sqlwrap/sqlite3"
+  mkdir -p "$TMP_DIR/printf_guard"
+  cat > "$TMP_DIR/printf_guard/printf" <<'PGEOF'
+#!/bin/sh
+for _a in "$@"; do
+  if [ "${#_a}" -gt 4096 ]; then
+    echo "PRINTF_E2BIG_GUARD: arg length ${#_a} > 4096" >&2
+    exit 126
+  fi
+done
+exec /usr/bin/printf "$@"
+PGEOF
+  chmod +x "$TMP_DIR/printf_guard/printf"
+
   python3 - "$TMP_DIR/rw_room/databases/manager" "$TMP_DIR/rw_room/databases/manager-wal" "$TMP_DIR/rw_room/files/datastore/settings.preferences_pb" <<'PYEOF'
 import os, sqlite3, sys
 db_path, wal_path, pb_path = sys.argv[1], sys.argv[2], sys.argv[3]
 con = sqlite3.connect(db_path)
 con.execute("PRAGMA journal_mode=WAL")
-con.execute("CREATE TABLE bundles (id INTEGER PRIMARY KEY, path TEXT, payload BLOB)")
-# Keep initial committed DB without the target path so only the WAL frame (with leading NUL bytes) contains it.
-con.execute("INSERT INTO bundles (path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_patch_bundles/a", b"\x00\x00/data/user/0/app.morphe.manager/blob"))
+con.execute("CREATE TABLE original_apks (id INTEGER PRIMARY KEY, apk_path TEXT, payload BLOB)")
+con.execute("CREATE TABLE apk_signatures (id INTEGER PRIMARY KEY, patched_path TEXT, meta TEXT)")
+con.execute("INSERT INTO original_apks (apk_path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_original-apks/x.apk", b"\x00\x00/data/user/0/app.morphe.manager/blob"))
+con.execute("INSERT INTO apk_signatures (patched_path, meta) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_patched-apps/y.apk", '{"u":"file:\\/\\/\\/data\\/user\\/0\\/app.morphe.manager\\/files\\/a"}'))
+con.execute("INSERT INTO apk_signatures (patched_path, meta) VALUES (?, ?)", ("/data/user/0/app.morphe.manager.other/stay", "/data/data/app.morphe.manager/legacy"))
 con.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
 con.execute("INSERT INTO docs (body) VALUES (?)", ("/data/user/0/app.morphe.manager/fts_keep",))
 con.commit()
-# Write a second connection/uncheckpointed WAL row so manager-wal definitely holds data with NUL bytes.
-con.execute("INSERT INTO bundles (path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_original-apks/x.apk", b"\x00bin"))
+con.execute("INSERT INTO original_apks (apk_path, payload) VALUES (?, ?)", ("/data/user/0/app.morphe.manager/app_patch_bundles/a", b"\x00bin"))
 con.commit()
-# Do NOT truncate WAL on close (skip close checkpoint by using raw copy if needed; ensure WAL exists with NUL bytes).
 if not os.path.exists(wal_path) or os.path.getsize(wal_path) == 0:
     with open(wal_path, "wb") as wf:
         wf.write(b"\x00" * 64 + b"/data/user/0/app.morphe.manager/wal_only\x00")
 con.close()
-# Ensure a NUL byte exists before the path string inside the DB file and write a binary .preferences_pb file.
 with open(pb_path, "wb") as pf:
     pf.write(b"\x0a\x00\x12\x2f/data/user/0/app.morphe.manager/files/datastore/key\x00")
 PYEOF
@@ -299,9 +331,14 @@ PYEOF
   printf '\000\000not a db /data/user/0/app.morphe.manager/skip\n' > "$TMP_DIR/rw_room/databases/manager-journal"
   printf 'plain text not sqlite\n' > "$TMP_DIR/rw_room/databases/readme"
   ROOM_LOG="$TMP_DIR/room.log"
-  sh -c "
+  : > "$TMP_DIR/captured_sql.txt"
+  if sh -c "
+    HOME='$TMP_DIR/home_rc'
+    PATH='$TMP_DIR/printf_guard:$TMP_DIR/sqlwrap:/usr/local/bin:/usr/bin:/bin'
     PKG='app.morphe.manager'; SRC=0; DST=10; PATCHED=0; DB_PATCHED=0; SE_MODE='Disabled'; TARGET_UID_NUM=1010441; WORK='$TMP_DIR'
     . '$TMP_DIR/helpers.sh'
+    # Force printf function to route through the strict external printf guard (simulates Android mksh /system/bin/printf).
+    printf() { '$TMP_DIR/printf_guard/printf' \"\$@\"; }
     log() { printf '%s\n' \"\$*\" >> '$ROOM_LOG'; }; log_file_only() { printf 'FILE:%s\n' \"\$*\" >> '$ROOM_LOG'; }; assert_safe_dst_path() { :; }; ctx_of() { echo 'x'; }
     chown() { :; }; chcon() { :; }
     binary_grep_match '(/data/user/0/app\\.morphe\\.manager)' '$TMP_DIR/rw_room/databases/manager' || exit 10
@@ -311,15 +348,19 @@ PYEOF
     is_sqlite_file '$TMP_DIR/rw_room/databases/readme' && exit 14
     rewrite_paths '$TMP_DIR/rw_room'
     [ \"\$DB_PATCHED\" -eq 1 ] || { echo \"DB_PATCHED=\$DB_PATCHED\"; exit 15; }
-  "
-  if python3 - "$TMP_DIR/rw_room/databases/manager" "$ROOM_LOG" <<'PYEOF'
+  " && python3 - "$TMP_DIR/rw_room/databases/manager" "$ROOM_LOG" "$TMP_DIR/captured_sql.txt" <<'PYEOF'
 import sqlite3, sys
-db_path, log_path = sys.argv[1], sys.argv[2]
+db_path, log_path, sql_path = sys.argv[1], sys.argv[2], sys.argv[3]
 con = sqlite3.connect(db_path)
-rows = con.execute("SELECT id, path, payload FROM bundles ORDER BY id").fetchall()
-assert rows[0][1] == "/data/user/10/app.morphe.manager/app_patch_bundles/a", rows[0]
-assert rows[0][2] == b"\x00\x00/data/user/0/app.morphe.manager/blob", rows[0]
-assert rows[1][1] == "/data/user/10/app.morphe.manager/app_original-apks/x.apk", rows[1]
+orig = con.execute("SELECT id, apk_path, payload FROM original_apks ORDER BY id").fetchall()
+assert orig[0][1] == "/data/user/10/app.morphe.manager/app_original-apks/x.apk", orig[0]
+assert orig[0][2] == b"\x00\x00/data/user/0/app.morphe.manager/blob", orig[0]
+assert orig[1][1] == "/data/user/10/app.morphe.manager/app_patch_bundles/a", orig[1]
+sigs = con.execute("SELECT id, patched_path, meta FROM apk_signatures ORDER BY id").fetchall()
+assert sigs[0][1] == "/data/user/10/app.morphe.manager/app_patched-apps/y.apk", sigs[0]
+assert sigs[0][2] == '{"u":"file:\\/\\/\\/data\\/user\\/10\\/app.morphe.manager\\/files\\/a"}', sigs[0]
+assert sigs[1][1] == "/data/user/0/app.morphe.manager.other/stay", sigs[1]
+assert sigs[1][2] == "/data/user/10/app.morphe.manager/legacy", sigs[1]
 fts_rows = con.execute("SELECT body FROM docs").fetchall()
 assert fts_rows[0][0] == "/data/user/0/app.morphe.manager/fts_keep", fts_rows
 con.close()
@@ -327,12 +368,18 @@ log_txt = open(log_path, encoding="utf-8").read()
 assert "SKIP virtual table(s) in manager:" in log_txt and "docs" in log_txt, log_txt
 assert "SKIP virtual shadow table 'docs_content'" in log_txt, log_txt
 assert "WARNING: Binary datastore/config contains User 0 path strings" in log_txt and "settings.preferences_pb" in log_txt, log_txt
-assert "Updated 2 row(s) in SQLite DB manager" in log_txt, log_txt
+assert "Updated 5 row(s) in SQLite DB manager" in log_txt, log_txt
+sql_txt = open(sql_path, encoding="utf-8").read()
+assert "CASE WHEN" not in sql_txt, "Generated SQL must stay flat (no nested CASE WHEN)"
+assert ".headers off" in sql_txt and ".mode list" in sql_txt, "SQL script missing .headers off/.mode list"
+max_line = max((len(l) for l in sql_txt.splitlines()), default=0)
+assert max_line <= 1024, f"SQL line too long ({max_line} bytes)"
+assert len(sql_txt) < 65536, f"SQL script too large ({len(sql_txt)} bytes)"
 PYEOF
   then
-    ok "rewrite_paths detects extensionless Room DB + WAL with NUL bytes, skips FTS5 virtual/shadow tables, and warns on .preferences_pb"
+    ok "rewrite_paths handles Room DB (original_apks/apk_signatures), hostile .sqliterc, flat SQL under external printf limit, FTS5 skip, and .preferences_pb warning"
   else
-    bad "extensionless Room DB / WAL / FTS5 / .preferences_pb test failed"
+    bad "extensionless Room DB / flat SQL / .sqliterc / FTS5 / .preferences_pb test failed"
     cat "$ROOM_LOG"
   fi
 fi
@@ -589,6 +636,10 @@ for sc in ("customize.sh", "hotinstall.sh", "uninstall.sh"):
 for pat in (".se_types.*", ".sql_rw.*", ".sql_err.*", ".rw_hits.*", ".rw_dbs.*", ".rw_pb.*", ".sync_perms.*"):
     assert pat in sync_sh, f"sync.sh cleanup() missing {pat}"
 assert ":unlabeled:" in inspect_sh, "inspect.sh missing :unlabeled: SELinux filter"
+assert "-batch -noheader -init /dev/null" in sync_sh, "sync.sh must pass -batch -noheader -init /dev/null to sqlite3"
+assert 'CASE WHEN $_expr =' not in sync_sh, "sync.sh must not nest CASE WHEN $_expr ="
+build_s3_sh = open(os.path.join(repo_root, "scripts/build_sqlite3.sh"), encoding="utf-8").read()
+assert ".p2align 6" in build_s3_sh and ".p2align 5" in build_s3_sh and "verify_elf_tls" in build_s3_sh, "build_sqlite3.sh missing PT_TLS alignment fix/verifier"
 build_sh = open(os.path.join(repo_root, "scripts/build.sh"), encoding="utf-8").read()
 assert 'rel.startswith("bin/")' in build_sh, "build.sh must set 0755 on bin/ entries"
 assert 'find "$MODDIR/bin" -type f -exec chmod 0755' in hotinstall_sh, "hotinstall.sh must recursively chmod 0755 on bin/ files"
@@ -609,10 +660,10 @@ if sh -c "
   verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' || exit 1
   echo 'corrupted' > '$TMP_DIR/b_ce.tar'
   verify_part_sha256 '$TMP_DIR/b' ce '$TMP_DIR/b_ce.tar' && exit 2
-  # Test save_user_perms distinguishes APPOP_UID vs APPOP and matches perms without .permission.
+  # Test save_user_perms distinguishes APPOP_UID vs APPOP, handles indented lines, and matches perms without .permission.
   read_ssaid_for_user() { echo 'deadbeef01234567'; }
   appops() {
-    printf 'Uid mode: COARSE_LOCATION: foreground\nMANAGE_EXTERNAL_STORAGE: allow; time=+1m\n'
+    printf 'Uid mode: COARSE_LOCATION: foreground\nUid mode:\n  SYSTEM_ALERT_WINDOW: allow\n  MANAGE_EXTERNAL_STORAGE: allow; time=+1m\nLEGACY_STORAGE: ignore; rejectTime=+2m\n'
   }
   DUMP=\$(printf '  User 11:\n    runtime permissions:\n      android.permission.CAMERA: granted=true\n      android.permission.READ_CONTACTS: granted=false\n      com.custom.STATUS_ACCESS: granted=true, flags=[ USER_SET ]\n      org.example.CUSTOM_DENY: granted=false\n')
   save_user_perms 11 \"\$DUMP\" '$TMP_DIR/u11.perms'
@@ -621,10 +672,18 @@ if sh -c "
   grep -qx 'PERM|com.custom.STATUS_ACCESS' '$TMP_DIR/u11.perms' || exit 8
   grep -qx 'PERM_DENY|org.example.CUSTOM_DENY' '$TMP_DIR/u11.perms' || exit 9
   grep -qx 'APPOP_UID|COARSE_LOCATION|foreground' '$TMP_DIR/u11.perms' || exit 5
-  grep -qx 'APPOP|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11.perms' || exit 6
+  grep -qx 'APPOP_UID|SYSTEM_ALERT_WINDOW|allow' '$TMP_DIR/u11.perms' || exit 10
+  grep -qx 'APPOP_UID|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11.perms' || grep -qx 'APPOP|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11.perms' || exit 6
+  grep -qx 'APPOP|LEGACY_STORAGE|ignore' '$TMP_DIR/u11.perms' || exit 11
   grep -qx 'SSAID|deadbeef01234567' '$TMP_DIR/u11.perms' || exit 7
+  # Standalone indented package op without preceding Uid mode block must be APPOP
+  appops() {
+    printf '  MANAGE_EXTERNAL_STORAGE: allow; time=+1m\n'
+  }
+  save_user_perms 11 \"\$DUMP\" '$TMP_DIR/u11_ind.perms'
+  grep -qx 'APPOP|MANAGE_EXTERNAL_STORAGE|allow' '$TMP_DIR/u11_ind.perms' || exit 12
 "; then
-  ok "verify_part_sha256 catches corruption; save_user_perms captures all runtime perms (incl. custom), APPOP_UID, APPOP, and SSAID"
+  ok "verify_part_sha256 catches corruption; save_user_perms captures all runtime perms (incl. custom), indented APPOP/APPOP_UID, and SSAID"
 else
   bad "SHA-256 / save_user_perms check failed"
 fi
@@ -745,6 +804,75 @@ if sh -c "
   ok "find_sqlite3, ctx_of, own_tree (cache + per-file SELinux types), and apply_media_attrs (sibling + cross-user RO fallback + restorecon)"
 else
   bad "find_sqlite3 / ctx_of / own_tree / apply_media_attrs check failed"
+fi
+
+echo "=== 8. Test ELF PT_TLS alignment checker and bundled binaries ==="
+if python3 - "$REPO_ROOT" <<'PYEOF'
+import os, struct, sys
+
+def check_tls(data, min_align, label):
+    assert data[:4] == b"\x7fELF", f"{label}: not ELF"
+    endian = "<" if data[5] == 1 else ">"
+    PT_TLS = 7
+    if data[4] == 2:
+        e_phoff = struct.unpack_from(endian + "Q", data, 32)[0]
+        e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 54)
+        for i in range(e_phnum):
+            p_type, _, _, p_vaddr, _, _, _, p_align = struct.unpack_from(
+                endian + "IIQQQQQQ", data, e_phoff + i * e_phentsize
+            )
+            if p_type == PT_TLS:
+                assert p_align >= min_align and p_vaddr % p_align == 0 and p_vaddr % min_align == 0, (
+                    f"{label}: PT_TLS align={p_align} vaddr={hex(p_vaddr)} (need align>={min_align}, skew=0)"
+                )
+    elif data[4] == 1:
+        e_phoff = struct.unpack_from(endian + "I", data, 28)[0]
+        e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 42)
+        for i in range(e_phnum):
+            p_type, _, p_vaddr, _, _, _, _, p_align = struct.unpack_from(
+                endian + "IIIIIIII", data, e_phoff + i * e_phentsize
+            )
+            if p_type == PT_TLS:
+                assert p_align >= min_align and p_vaddr % p_align == 0 and p_vaddr % min_align == 0, (
+                    f"{label}: PT_TLS align={p_align} vaddr={hex(p_vaddr)} (need align>={min_align}, skew=0)"
+                )
+    else:
+        raise AssertionError(f"{label}: unsupported ELF class {data[4]}")
+
+def make_elf64(p_vaddr, p_align):
+    eh = bytearray(64)
+    eh[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<Q", eh, 32, 64)
+    struct.pack_into("<HH", eh, 54, 56, 1)
+    ph = struct.pack("<IIQQQQQQ", 7, 4, 0, p_vaddr, p_vaddr, 64, 64, p_align)
+    return bytes(eh) + ph
+
+# Self-test validator rejects underaligned (8) and skewed (vaddr=0x1010) and accepts align=64, skew=0
+try:
+    check_tls(make_elf64(0x3e13c0, 8), 64, "bad_align")
+    raise SystemExit("Expected failure on p_align=8")
+except AssertionError:
+    pass
+try:
+    check_tls(make_elf64(0x3e13d0, 64), 64, "bad_skew")
+    raise SystemExit("Expected failure on skew!=0")
+except AssertionError:
+    pass
+check_tls(make_elf64(0x3e13c0, 64), 64, "good_arm64")
+
+root = sys.argv[1]
+checked = 0
+for abi, min_align in (("arm64-v8a", 64), ("armeabi-v7a", 32)):
+    p = os.path.join(root, "module", "bin", abi, "sqlite3")
+    if os.path.isfile(p):
+        check_tls(open(p, "rb").read(), min_align, p)
+        checked += 1
+print(f"TLS_CHECK_OK checked={checked}")
+PYEOF
+then
+  ok "ELF PT_TLS alignment checker passes (self-test + any present module/bin/*/sqlite3)"
+else
+  bad "ELF PT_TLS alignment check failed"
 fi
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
